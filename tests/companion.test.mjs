@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { fetchCloudData, restoreCloudBackup, saveCompanion, saveWish, updateCloudSettings } from "../src/supabase.ts";
 import { parseBackup } from "../src/backup.ts";
 import {
-  companionProgress, growCompanion, validCompanion, validCompanionName, stages,
+  companionProgress, companionSpecies, growCompanion, validCompanion, validCompanionName, stages,
 } from "../src/companionLogic.ts";
 
 const day = "2026-05-03";
@@ -131,6 +131,70 @@ async function loadSettings(family) {
   assert.equal(settings.length,1);
   return settings[0];
 }
+
+test("all six companion species survive adoption, daily XP, JSON backup and restore", async t=>{
+  mockSettings(t);
+  assert.deepEqual(companionSpecies,["rabbit","cat","panda","fox","dino","penguin"]);
+  for (const species of companionSpecies) {
+    await updateCloudSettings(species,{id:"default",childName:"小孩"});
+    const pet = {...profile,species};
+    assert.equal(await saveCompanion(species,undefined,pet),true);
+    const adopted = (await loadSettings(species)).companion;
+    assert.equal(adopted.species,species);
+    assert.deepEqual(adopted.days,[]);
+    const grown = growCompanion(adopted,[done(at("17:01"))],Date.parse(at("18:00")));
+    assert.equal(grown.species,species);
+    assert.equal(await saveCompanion(species,adopted,grown),true);
+    const data = await fetchCloudData(species);
+    data.rewards = [{id:"books",title:"新书",pointsCost:20,enabled:true}];
+    const copy = parseBackup(JSON.stringify(data));
+    assert.equal(copy.settings[0].companion.species,species);
+    await restoreCloudBackup("new-family",copy,"overwrite");
+    const restored = (await loadSettings("new-family")).companion;
+    assert.equal(restored.species,species);
+    assert.deepEqual(restored.days,[day]);
+    assert.equal(restored.adoptedAt,profile.adoptedAt);
+  }
+});
+
+test("changing an old companion's species keeps its days and outfit and resists stale updates", async t=>{
+  mockSettings(t);
+  const days = Array.from({length:7},(_,i)=>day.slice(0,9)+(i+3));
+  const legacy = {...profile,days,outfit:"sprout"};
+  await updateCloudSettings("family",{id:"default",childName:"小孩"});
+  assert.equal(await saveCompanion("family",undefined,legacy),true);
+  const original = (await loadSettings("family")).companion;
+  assert.equal(original.species,undefined);
+  assert.equal(await saveCompanion("family",original,{...legacy,species:"cat"}),true);
+  assert.equal(await saveCompanion("family",original,{...legacy,species:"penguin"}),false);
+  const cat = (await loadSettings("family")).companion;
+  assert.equal(await saveCompanion("family",cat,{...legacy,name:"小猫"}),true);
+  const current = (await loadSettings("family")).companion;
+  assert.equal(current.species,"cat");
+  assert.deepEqual(current.days,days);
+  assert.equal(current.outfit,"sprout");
+  assert.equal(companionProgress(current.days.length).xp,70);
+  assert.equal(await saveCompanion("family",current,{...current,species:"rabbit"}),true);
+  assert.equal((await loadSettings("family")).companion.species,"rabbit");
+});
+
+test("invalid species are rejected before a cloud write or destructive restore",async t=>{
+  const {tables} = mockSettings(t);
+  await updateCloudSettings("family",{id:"default",childName:"小孩"});
+  const before = structuredClone(tables.family_settings);
+  for (const species of [null,0,"","CAT","tiger",["dino"]]) {
+    const companion = {...profile,species};
+    assert.equal(validCompanion(companion),false);
+    await assert.rejects(saveCompanion("family",undefined,companion));
+    const bad = {
+      settings:[{id:"default",childName:"别的名字",companion}],
+      tasks:[],exams:[],badges:[],rewards:[{id:"books",title:"新书",pointsCost:20,enabled:true}],
+    };
+    assert.throws(()=>parseBackup(JSON.stringify(bad)),/companion/);
+    await assert.rejects(restoreCloudBackup("family",bad,"overwrite"),/companion/);
+  }
+  assert.deepEqual(tables.family_settings,before);
+});
 
 test("simultaneous adoption and renaming preserve the first write and isolate family preferences", async t=>{
   const {prefixes} = mockSettings(t);

@@ -381,12 +381,17 @@ function prefRow(family:string,id:string,value:string) {
   return {family_code:family,id,child_name:value,parent_password:"",badge_start_date:null};
 }
 
+function encodeCompanion({adoptedAt,name,species,outfit,days}:CompanionProfile) {
+  // Revision must remain first for the conditional write below.
+  return JSON.stringify({revision:crypto.randomUUID(),adoptedAt,name,species,outfit,days});
+}
+
 // Compare the version before changing an established companion, without putting
 // years of earned dates into the URL. A concurrent adoption must never reset XP.
 export async function saveCompanion(family:string, previous:CompanionProfile|undefined, next:CompanionProfile) {
   if (!validCompanion(next) || (previous && (previous.adoptedAt!==next.adoptedAt ||
       previous.days.some(d=>!next.days.includes(d))))) throw new Error("请核对伙伴的成长记录。");
-  const raw = JSON.stringify({revision:crypto.randomUUID(),adoptedAt:next.adoptedAt,name:next.name,outfit:next.outfit,days:next.days});
+  const raw = encodeCompanion({...next,species:next.species ?? previous?.species});
   const revision = previous?.revision;
   const result = !previous
     ? await supabase.from("family_settings").upsert([prefRow(family,companionKey,raw)],{ignoreDuplicates:true}).select("id")
@@ -471,9 +476,7 @@ export async function restoreCloudBackup(familyCode: string, input: BackupData, 
   };
   const preferences:object[] = [];
   const profile = backup.settings[0]?.companion;
-  if (profile) preferences.push(prefRow(familyCode,companionKey,JSON.stringify({
-    revision:crypto.randomUUID(), adoptedAt:profile.adoptedAt, name:profile.name, outfit:profile.outfit, days:profile.days,
-  })));
+  if (profile) preferences.push(prefRow(familyCode,companionKey,encodeCompanion(profile)));
   if (backup.settings[0]?.wishId) preferences.push(prefRow(familyCode,wishKey,backup.settings[0].wishId));
   // Missing collections in legacy backups are not instructions to clear those tables.
   if (backup.subjects) tables.family_subjects = backup.subjects.map((subject) => toSubjectRow(familyCode, subject));

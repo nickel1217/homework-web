@@ -2,10 +2,15 @@ import { isStudyDate, isStudyTimestamp, isTotalSession } from "./studyData.ts";
 import { localDay, midnightAfter, savedRanges } from "./studyLogic.ts";
 import type { Task } from "./types";
 
+export const companionSpecies = ["rabbit", "cat", "panda", "fox", "dino", "penguin"] as const;
+export type CompanionSpecies = typeof companionSpecies[number];
+
 export type CompanionProfile = {
   revision?: string;
   adoptedAt: string;
   name: string;
+  /** Older profiles have no species and are shown as the original rabbit. */
+  species?: CompanionSpecies;
   outfit: string;
   /** One permanent stamp per learning day, independent of spendable points. */
   days: string[];
@@ -27,8 +32,9 @@ export function validCompanionName(value: unknown): value is string {
 
 export function validCompanion(value: unknown): value is CompanionProfile {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const { adoptedAt, name, outfit, days, revision } = value as CompanionProfile;
+  const { adoptedAt, name, species, outfit, days, revision } = value as CompanionProfile;
   return isStudyTimestamp(adoptedAt) && validCompanionName(name)
+    && (species === undefined || companionSpecies.includes(species))
     && (revision === undefined || (typeof revision === "string" && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(revision)))
     && Array.isArray(days) && days.every(isStudyDate) && new Set(days).size === days.length
     && stages.some(s => s.outfit === outfit && days.length >= s.days);
