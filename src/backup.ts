@@ -1,4 +1,5 @@
 import type { BackupData } from "./types";
+import { isSessionId, isStudyDate as date, isStudyTimestamp as timestamp, isTotalSession, validSegments } from "./studyData.ts";
 
 type Check = (value: unknown) => boolean;
 type Table = Exclude<keyof BackupData, "exportedAt" | "deletedTaskIds">;
@@ -18,18 +19,10 @@ const integer = (value: unknown): value is number =>
 const count = (value: unknown): value is number => integer(value) && value >= 0;
 const score = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 
-function date(value: unknown): value is string {
-  if (!text(value) || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
-  const parsed = new Date(value);
-  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
-}
-
-const timestamp: Check = (value) => text(value) && date(value.slice(0, 10))
-  && /^.{10}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
-
 const rules: Rules = {
   tasks: {
     id: required, category: required, title: required, description: optional(text),
+    estimated: optional(bool), totalSessionId: optional((id) => text(id) && isSessionId(id)), segments: optional(validSegments),
     assignmentType: optional(choice("课堂作业", "课外作业")),
     plannedMinutes: optional(count), actualMinutes: optional(count),
     dailyPlans: optional((plans) => object(plans) && Object.entries(plans).every(([day, minutes]) => date(day) && count(minutes))),
@@ -113,6 +106,12 @@ export function validateBackup(value: unknown): BackupData {
     rewards: readRows("rewards", value.rewards),
     settings: readRows("settings", value.settings),
   };
+  for (const [index, task] of backup.tasks.entries()) {
+    if (isTotalSession(task) && (!isSessionId(task.id) || task.category !== "未分科" || task.totalSessionId
+        || task.repeatType !== "none" || task.autoComplete || task.rewardPoints || task.penaltyPoints || task.overduePoints)) {
+      throw new Error(`备份中“作业”第 ${index + 1} 条的总计时设置无效。`);
+    }
+  }
   if (value.subjects !== undefined) backup.subjects = readRows("subjects", value.subjects);
   if (value.ledger !== undefined) backup.ledger = readRows("ledger", value.ledger);
   if (value.deletedTaskIds !== undefined) {

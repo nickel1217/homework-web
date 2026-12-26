@@ -1,0 +1,91 @@
+.homework-import { display: grid; gap: 1rem; container-type: inline-size; }
+.import-panel { min-width: 0; padding: 1rem 1.4rem 1.25rem; border-radius: 24px; }
+.import-heading, .import-heading :is(button, h3), .import-hints, .import-warning,
+.import-footer, .import-footer > span, .import-duration { display: flex; align-items: center; gap: .6rem; }
+.import-heading { margin-bottom: .7rem; }
+.import-heading h2, .import-heading h3 { font-size: 1.2rem; font-weight: 900; }
+.import-heading h2 { font-size: 1.5rem; }
+.import-heading time { color: #55647a; font-weight: 600; font-size: .95rem; }
+.import-heading h3 svg { color: var(--theme-primary); }
+.import-heading button {
+  margin-left: auto; min-height: 44px; padding: 0 .75rem; border-radius: 14px;
+  gap: .25rem; color: var(--theme-primary-hover); font-weight: 700;
+}
+.import-heading button:hover { background: var(--theme-soft); }
+.import-sources {
+  display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1.35rem;
+  align-items: center;
+}
+.import-photos, .import-text { display: grid; gap: .6rem; }
+.import-photos p, .import-empty, .import-hints { font-size: .87rem; color: #526178; font-weight: 600; }
+.import-photos p { text-align: center; }
+.import-text textarea { resize: vertical; min-height: 6.5rem; padding: .55rem .8rem; width: 100%; }
+.import-text textarea::placeholder { color: #64748b; font-weight: 500; }
+.import-message:not(:empty) { margin-top: .9rem; color: var(--theme-ink); font-weight: 700; }
+.import-empty { padding: 1rem; background: var(--theme-bg); border-radius: 15px; text-align: center; }
+.import-warning {
+  padding: .65rem .9rem; margin-top: .8rem; background: #fff5df;
+  border-radius: 13px; font-size: .93rem; font-weight: 700; color: #92400e;
+}
+label.import-warning { cursor: pointer; min-height: 48px; }
+.import-warning input { width: 20px; height: 20px; flex-shrink: 0; }
+.import-row { padding-block: .75rem; border-top: 1px solid #e7edf6; }
+.import-fields {
+  display: grid; align-items: center; gap: .6rem;
+  grid-template-columns: 2rem minmax(0, 1fr) 6.2rem 7.2rem 7.3rem 44px;
+}
+.import-fields .input { min-height: 46px; border-radius: 14px; padding: 0 .6rem; width: 100%; }
+.import-index, .import-remove { display: grid; place-items: center; }
+.import-index {
+  color: var(--theme-ink); background: var(--theme-soft); border-radius: 50%;
+  width: 2rem; height: 2rem; font-size: .9rem; font-weight: 800;
+}
+.import-remove { width: 44px; height: 44px; border-radius: 12px; color: #b42335; }
+.import-remove:hover { background: #fff1f2; }
+.import-duration { color: #526178; white-space: nowrap; font-size: .86rem; gap: .25rem; }
+.import-duration input { width: 100%; background: transparent; outline: none; font-size: 1rem; color: #18253f; }
+.import-hints { flex-wrap: wrap; margin: .4rem calc(44px + .6rem) 0 2.6rem; }
+.import-hints strong { color: #a3460b; }
+.import-hints span { margin-left: auto; color: var(--theme-primary-hover); }
+.import-footer {
+  border-top: 1px solid #e7edf6; margin-top: .7rem; padding-top: 1rem; justify-content: space-between;
+  color: var(--theme-ink); font-weight: 800; flex-wrap: wrap;
+}
+@container (max-width: 730px) {
+  .import-panel { padding: .7rem 1rem 1rem; border-radius: 19px; }
+  .import-sources { gap: 1rem; }
+  .import-fields {
+    grid-template-columns: 2rem minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr) 44px;
+    grid-template-areas: "index name name name remove" ". subject type minutes .";
+  }
+  .import-index { grid-area: index; }
+  .import-name { grid-area: name; }
+  .import-subject { grid-area: subject; }
+  .import-type { grid-area: type; }
+  .import-duration { grid-area: minutes; }
+  .import-remove { grid-area: remove; }
+}
+@container (max-width: 530px) {
+  .import-sources { grid-template-columns: minmax(0, 1fr); }
+  .import-photos { grid-template-columns: 1fr 1fr; }
+  .import-photos button { padding-inline: .25rem; gap: .4rem; }
+  .import-photos p { grid-column: 1/-1; text-align: left; }
+  .import-heading h2 { font-size: 1.27rem; }
+  .import-heading h3 { font-size: 1.05rem; }
+  .import-heading button { padding-inline: .35rem; }
+  .import-fields {
+    grid-template-columns: 2rem minmax(0, .9fr) minmax(0, 1.8fr) minmax(0, 1fr) 44px;
+    grid-template-areas: "index name name name remove" "subject subject type minutes minutes";
+    gap: .45rem;
+  }
+  .import-fields .input { padding-inline: .25rem; border-radius: 11px; }
+  .import-fields .import-name { padding-inline: .6rem; }
+  .import-hints { margin-inline: 0; }
+  .import-footer button { padding-inline: .75rem; gap: .35rem; }
+}
+@container (max-width: 365px) {
+  .import-panel { padding-inline: .7rem; }
+  .import-heading time, .import-photos button, .import-fields select, .import-footer { font-size: .87rem; }
+  .import-fields { grid-template-columns: 2rem minmax(0, .8fr) minmax(0, 2fr) minmax(0, 1fr) 44px; }
+  .import-footer button { flex-grow: 1; }
+}

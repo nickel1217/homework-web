@@ -2,7 +2,6 @@ import {
   Award,
   Camera,
   ChevronRight,
-  Pause,
   Play,
   RefreshCw,
   X,
@@ -60,13 +59,17 @@ import { ScoreTrend } from "./ScoreTrend";
 import { PlanetScene } from "./PlanetScene";
 import { Welcome } from "./Welcome";
 import { parseBackup } from "./backup";
-import { completionPoints, elapsedSeconds, formatClock, getTaskDueDate, getTaskElapsedMinutes, toEditableTaskPatch } from "./taskLogic";
+import { elapsedSeconds, formatClock, getTaskDueDate, getTaskElapsedMinutes, toEditableTaskPatch } from "./taskLogic";
 import "./workspace.css";
-import { DEFAULT_OCR_PROXY_URL, parseHomeworkText, recognizeHomeworkWithBaidu, testBaiduOcrConfig, type OcrDraftTask } from "./ocr";
+import { DEFAULT_OCR_PROXY_URL, testBaiduOcrConfig, type OcrDraftTask } from "./ocr";
+import { HomeworkImport } from "./HomeworkImport";
+import { ChildHome, StudyDialog, TotalHistory } from "./Study";
+import { useStudyController } from "./useStudyController";
+import { isTotalSession } from "./studyData";
+import { closeRun, studyMinutesOn, studyRanges } from "./studyLogic";
 import {
   addCloudExam,
   addCloudLedger,
-  addCloudTask,
   addCloudTasks,
   addCloudTaskDeletion,
   DEFAULT_FAMILY_CODE,
@@ -84,7 +87,6 @@ import {
   refreshCloudBadges,
   restoreCloudBackup,
   updateCloudSettings,
-  updateCloudTask,
   updateCloudTaskIfUnchanged,
   deleteCloudExam,
   deleteCloudSubject,
@@ -100,10 +102,7 @@ type Tab = "dashboard" | "tasks" | "exams" | "stats" | "badges" | "rewards" | "s
 type TaskSort = "default" | "time" | "subject" | "type" | "status";
 type LedgerRange = "7d" | "30d" | "all" | "custom";
 type ThemeId = "cloud" | "candy" | "forest" | "space" | "sunshine";
-type TaskStartConflict = { runningTask: Task; nextTask: Task };
 type RepeatTaskAction = { action: "edit" | "delete"; task: Task };
-type OcrDraftItem = OcrDraftTask & { draftId: string };
-
 type AppState = {
   tasks: Task[];
   exams: ExamRecord[];
@@ -219,7 +218,8 @@ function App() {
   const [familyCode] = useState(() => localStorage.getItem(familyCodeKey) ?? DEFAULT_FAMILY_CODE);
   const [familyCodeDraft, setFamilyCodeDraft] = useState(() => localStorage.getItem(familyCodeKey) ?? DEFAULT_FAMILY_CODE);
   const [userRole, setUserRole] = useState<"student" | "parent" | null>(() => (localStorage.getItem(userRoleKey) as "student" | "parent" | null) ?? null);
-  const [taskForm, setTaskForm] = useState<"manual" | "ocr" | null>(null);
+  const [taskForm, setTaskForm] = useState<"manual" | null>(null);
+  const [importDate, setImportDate] = useState<string | null>(null);
   const [taskFormError, setTaskFormError] = useState("");
   const [savingTask, setSavingTask] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>("dashboard");
@@ -274,14 +274,7 @@ function App() {
   const [statsDate, setStatsDate] = useState(today());
   const [statsRange, setStatsRange] = useState<"day" | "week" | "month">("week");
   const [ocrWarning, setOcrWarning] = useState("");
-  const [ocrStatus, setOcrStatus] = useState("");
-  const [ocrDrafts, setOcrDrafts] = useState<OcrDraftItem[]>([]);
-  const [ocrText, setOcrText] = useState("");
-  const [isRecognizing, setIsRecognizing] = useState(false);
-  const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
-  const focusTask = state.tasks.find((task) => task.id === focusTaskId && task.status !== "completed");
   const [taskToDelete, setTaskToDelete] = useState<Task | null>(null);
-  const [taskStartConflict, setTaskStartConflict] = useState<TaskStartConflict | null>(null);
   const [repeatTaskAction, setRepeatTaskAction] = useState<RepeatTaskAction | null>(null);
   const [editingRepeatSeriesFrom, setEditingRepeatSeriesFrom] = useState<string | null>(null);
   const [deletedTaskIds, setDeletedTaskIds] = useState<Set<string>>(new Set());
@@ -362,6 +355,9 @@ function App() {
         return {
           ...task,
           id: instanceId,
+          segments: undefined,
+          estimated: undefined,
+          totalSessionId: undefined,
           status: "pending" as const,
           actualMinutes: 0,
           startTime: undefined,
@@ -385,8 +381,8 @@ function App() {
       if (!stale && !expired) return [];
       return [async () => {
         const changed = await updateCloudTaskIfUnchanged(familyCode, task, {
-          status: expired ? "expired" : "paused",
-          ...(stale ? { actualMinutes: getTaskElapsedMinutes(task), startTime: null } : {}),
+          ...(stale ? closeRun(task, Date.now(), isTotalSession(task)) : {}),
+          status: isTotalSession(task) ? "completed" : expired ? "expired" : "paused",
         });
         if (changed && expired && task.penaltyPoints > 0) {
           await addCloudLedger(familyCode, "adjust", -task.penaltyPoints, `未按期完成作业：${task.title}`, `penalty:${familyCode}:${task.id}`);
@@ -450,15 +446,6 @@ function App() {
   }, [notice]);
 
   useEffect(() => {
-    if (!focusTaskId) return;
-    const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !taskStartConflict) setFocusTaskId(null);
-    };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [focusTaskId, taskStartConflict]);
-
-  useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem(themeKey, theme);
   }, [theme]);
@@ -478,17 +465,22 @@ function App() {
     }
   }, [activeTab, userRole]);
 
-  const todayTasks = state.tasks.filter((task) => taskOverlapsDate(task, today(), deletedTaskIds));
+  const todayTasks = state.tasks.filter((task) => !isTotalSession(task) && taskOverlapsDate(task, currentDate, deletedTaskIds));
+  const outstanding = sortTasks(todayTasks.filter((task) => task.status !== "completed"), "status", state.subjects);
+  const study = useStudyController({
+    familyCode, tasks: state.tasks, pending: outstanding, busy: busyTaskId, setBusy: setBusyTaskId,
+    load, notify: setNotice, enabled: !!userRole && !restoring && !importDate && !taskToDelete && !repeatTaskAction,
+  });
   const subjects = state.subjects.length > 0 ? state.subjects : fallbackSubjects;
   const visibleSubjects = useMemo(() => subjects.filter((subject) => subject.showOnHome), [subjects]);
   const visibleTabs = tabs.filter((tab) => userRole === "parent" || !["subjects", "settings"].includes(tab.id));
   const completedToday = todayTasks.filter((task) => isTaskCompletedOnDate(task, today()));
-  const studyMinutesToday = todayTasks.reduce((sum, task) => sum + getTaskMinutesForDate(task, today()), 0);
+  const studyMinutesToday = state.tasks.reduce((sum, task) => sum + studyMinutesOn(task, currentDate), 0);
   const completionRate = todayTasks.length === 0 ? 0 : Math.round((completedToday.length / todayTasks.length) * 100);
   const filteredTasks = sortTasks(
     state.tasks.filter(
       (task) =>
-        taskOverlapsDate(task, selectedTaskDate, deletedTaskIds) &&
+        !isTotalSession(task) && taskOverlapsDate(task, selectedTaskDate, deletedTaskIds) &&
         (!hideCompletedTasks || task.status !== "completed") &&
         (taskSubjectFilter === "全部学科" || task.category === taskSubjectFilter) &&
         (taskTypeFilter === "全部类别" || task.assignmentType === taskTypeFilter) &&
@@ -521,10 +513,10 @@ function App() {
     }
     for (const task of state.tasks) {
       for (const date of statsDates) {
-        if (!taskOverlapsDate(task, date, deletedTaskIds)) continue;
         const item = map.get(date);
         if (!item) continue;
-        item.minutes += getTaskMinutesForDate(task, date);
+        item.minutes += studyMinutesOn(task, date);
+        if (isTotalSession(task) || !taskOverlapsDate(task, date, deletedTaskIds)) continue;
         item.planned += getTaskPlannedMinutesForDate(task, date);
         item.total += getTaskTodoCountForDate(task, date);
         if (isTaskCompletedOnDate(task, date)) item.completed += 1;
@@ -535,12 +527,16 @@ function App() {
   const subjectTimeStats = useMemo(() => {
     const map = new Map<string, { label: string; date: string; subject: string; minutes: number; planned: number; completed: number; total: number }>();
     for (const task of state.tasks) {
-      if (!taskOverlapsDate(task, statsDate, deletedTaskIds)) continue;
+      const minutes = studyMinutesOn(task, statsDate);
+      const scheduled = !isTotalSession(task) && taskOverlapsDate(task, statsDate, deletedTaskIds);
+      if (!minutes && !scheduled) continue;
       const item = map.get(task.category) ?? { label: task.category, date: statsDate, subject: task.category, minutes: 0, planned: 0, completed: 0, total: 0 };
-      item.minutes += getTaskMinutesForDate(task, statsDate);
-      item.planned += getTaskPlannedMinutesForDate(task, statsDate);
-      item.total += getTaskTodoCountForDate(task, statsDate);
-      if (isTaskCompletedOnDate(task, statsDate)) item.completed += 1;
+      item.minutes += minutes;
+      if (scheduled) {
+        item.planned += getTaskPlannedMinutesForDate(task, statsDate);
+        item.total += getTaskTodoCountForDate(task, statsDate);
+        if (isTaskCompletedOnDate(task, statsDate)) item.completed += 1;
+      }
       map.set(task.category, item);
     }
     return [...map.values()];
@@ -557,12 +553,12 @@ function App() {
     const map = new Map<string, number>();
     for (const task of state.tasks) {
       for (const date of statsDates) {
-        if (!taskOverlapsDate(task, date, deletedTaskIds)) continue;
-        map.set(task.category, (map.get(task.category) ?? 0) + getTaskMinutesForDate(task, date));
+        const minutes = studyMinutesOn(task, date);
+        if (minutes) map.set(task.category, (map.get(task.category) ?? 0) + minutes);
       }
     }
     return [...map.entries()].map(([name, value]) => ({ name, value }));
-  }, [state.tasks, statsDates, deletedTaskIds]);
+  }, [state.tasks, statsDates]);
   const studyTimeline = useMemo(() => buildStudyTimeline(state.tasks, statsDates, deletedTaskIds), [state.tasks, statsDates, deletedTaskIds]);
   const filteredLedger = useMemo(() => filterLedger(state.ledger, ledgerRange, ledgerDateFrom, ledgerDateTo), [state.ledger, ledgerRange, ledgerDateFrom, ledgerDateTo]);
 
@@ -601,13 +597,15 @@ function App() {
     setTaskFormError("");
     setSavingTask(true);
     try {
-      if (current && editingRepeatSeriesFrom) {
-        const series = getRepeatSeriesTasks(current, state.tasks, editingRepeatSeriesFrom);
-        await Promise.all(series.map((item) =>
-          updateCloudTask(familyCode, item.id, toEditableTaskPatch({ ...task, startDate: item.startDate })),
+      if (current) {
+        const targets = editingRepeatSeriesFrom ? getRepeatSeriesTasks(current, state.tasks, editingRepeatSeriesFrom) : [current];
+        const saved = await Promise.all(targets.map((item) =>
+          updateCloudTaskIfUnchanged(familyCode, item, toEditableTaskPatch(editingRepeatSeriesFrom ? { ...task, startDate: item.startDate } : task)),
         ));
-      } else if (current) {
-        await updateCloudTask(familyCode, current.id, toEditableTaskPatch(task));
+        if (saved.includes(false)) {
+          await load();
+          return setTaskFormError("部分作业已变动，请核对后再修改。");
+        }
       } else {
         await addCloudTasks(familyCode, buildRepeatSeriesTasks(task));
       }
@@ -659,6 +657,8 @@ function App() {
 
   const switchRole = () => {
     localStorage.removeItem(userRoleKey);
+    setImportDate(null);
+    study.close();
     setUserRole(null);
     setActiveTab("dashboard");
   };
@@ -692,7 +692,7 @@ function App() {
         tasks: current.tasks.filter((item) => !tasksToDelete.some((deletedTask) => deletedTask.id === item.id)),
       }));
       if (editingTaskId && tasksToDelete.some((item) => item.id === editingTaskId)) cancelTaskEdit();
-      if (focusTask && tasksToDelete.some((item) => item.id === focusTask.id)) setFocusTaskId(null);
+      if (tasksToDelete.some((item) => item.id === study.focus?.id)) study.close();
       setTaskToDelete(null);
       setRepeatTaskAction(null);
       setCloudStatus(scope === "series" ? `已删除重复序列：${task.title}` : `已删除：${task.title}`);
@@ -741,61 +741,6 @@ function App() {
     setTaskFormError("");
     setTaskForm(null);
   };
-
-  const runTaskAction = async (task: Task, action: "start" | "pause" | "finish", switchFrom?: Task) => {
-    if (busyTaskId || task.status === "completed") return;
-    const running = state.tasks.find((item) => item.status === "running" && item.id !== task.id);
-    if (action === "start" && running && running.id !== switchFrom?.id) {
-      setTaskStartConflict({ runningTask: running, nextTask: task });
-      return;
-    }
-    let pointsPending = false;
-    setBusyTaskId(task.id);
-    const conflict = () => setNotice("作业状态已变动，正在同步，请确认后再试。");
-    try {
-      if (switchFrom) {
-        const paused = await updateCloudTaskIfUnchanged(familyCode, switchFrom, {
-          status: "paused", startTime: null, actualMinutes: getTaskElapsedMinutes(switchFrom),
-        });
-        if (!paused) return conflict();
-      }
-      const now = new Date();
-      const date = toLocalDateInputValue(now);
-      const actualMinutes = getTaskElapsedMinutes(task, now.getTime());
-      const patch = action === "start"
-        ? { status: "running" as const, startTime: now.toISOString() }
-        : action === "pause"
-          ? { status: "paused" as const, startTime: null, actualMinutes }
-          : { status: "completed" as const, startTime: task.status === "running" ? task.startTime : null, endTime: now.toISOString(), actualMinutes };
-      if (!await updateCloudTaskIfUnchanged(familyCode, task, patch)) return conflict();
-      setState((current) => ({
-        ...current,
-        tasks: current.tasks.map((item) => item.id === task.id ? { ...item, ...patch, startTime: patch.startTime ?? undefined } : item),
-      }));
-      if (action === "start") setFocusTaskId(task.id);
-      if (action === "finish") {
-        setFocusTaskId(null);
-        const points = completionPoints(task, date);
-        if (points) {
-          pointsPending = true;
-          await addCloudLedger(familyCode, points > 0 ? "earn" : "adjust", points,
-            (getTaskDueDate(task) < date ? "逾期完成" : "按时完成") + "作业：" + task.title, "complete:" + familyCode + ":" + task.id);
-          pointsPending = false;
-        }
-        setNotice("完成了「" + task.title + "」" + (points ? "，积分 " + (points > 0 ? "+" : "") + points : ""));
-      }
-    } catch {
-      setNotice(pointsPending ? "作业已完成，积分写入未确认。请家长核对积分明细。" : "操作未确认，请检查网络和最新作业状态。");
-    } finally {
-      setTaskStartConflict(null);
-      await load();
-      setBusyTaskId(null);
-    }
-  };
-
-  const startTask = (task: Task) => runTaskAction(task, "start");
-  const pauseTask = (task: Task) => runTaskAction(task, "pause");
-  const completeTask = (task: Task) => runTaskAction(task, "finish");
 
   const addExam = async () => {
     if (!examDraft.examDate) return setExamError("请选择考试日期。");
@@ -1065,73 +1010,25 @@ function App() {
     window.location.reload();
   };
 
-  const recognizeImage = async (file: File) => {
-    const config = normalizeOcrSettings(settingsDraft.baiduOcr ?? loadLocalOcrSettings());
-    if (!config) {
-      setOcrStatus("请先到设置页保存百度云 OCR 配置。");
-      return;
-    }
-    if (config.mode === "local" && (!config.apiKey || !config.secretKey)) {
-      setOcrStatus("请先填写 API Key 和 Secret Key。");
-      return;
-    }
-    if (config.mode === "proxy" && !config.proxyUrl) {
-      setOcrStatus("请先填写 OCR 代理接口 URL。");
-      return;
-    }
-    const ocrConfig =
-      config.mode === "local"
-        ? { mode: "local" as const, apiKey: config.apiKey ?? "", secretKey: config.secretKey ?? "" }
-        : { mode: "proxy" as const, proxyUrl: config.proxyUrl ?? DEFAULT_OCR_PROXY_URL };
-
-    setIsRecognizing(true);
-    setOcrStatus("正在识别图片...");
-    try {
-      const drafts = withOcrDraftIds(await recognizeHomeworkWithBaidu(file, ocrConfig));
-      setOcrDrafts(drafts);
-      setOcrStatus(drafts.length > 0 ? `识别到 ${drafts.length} 条内容，请确认后添加。` : "没有识别到可用文字。");
-    } catch (error) {
-      setOcrStatus(error instanceof Error ? error.message : "OCR 识别失败");
-    } finally {
-      setIsRecognizing(false);
-    }
-  };
-
-  const parseManualText = () => {
-    const drafts = withOcrDraftIds(parseHomeworkText(ocrText));
-    setOcrDrafts(drafts);
-    setOcrStatus(drafts.length > 0 ? `拆解出 ${drafts.length} 条任务，请确认后添加。` : "没有拆解出可用任务。");
-  };
-
-  const addOcrDraft = async (draft: OcrDraftItem) => {
-    if (savingTask) return;
-    if (!draft.title.trim()) return setOcrStatus("请填写作业名称。");
+  const saveImports = async (drafts: Array<OcrDraftTask & { id: string }>) => {
+    if (!importDate || !drafts.length) return;
+    const items: Task[] = drafts.map((draft) => ({
+      ...emptyTask(importDate), id: draft.id, category: draft.category,
+      assignmentType: draft.assignmentType ?? "课堂作业", title: draft.title.trim(),
+      description: draft.description, plannedMinutes: draft.plannedMinutes ?? 25, createdAt: nowIso(),
+    }));
     setSavingTask(true);
     try {
-      await addCloudTask(familyCode, {
-        ...emptyTask(selectedTaskDate),
-        id: crypto.randomUUID(),
-        category: draft.category,
-        assignmentType: draft.assignmentType ?? "课堂作业",
-        title: draft.title.trim(),
-        description: draft.description,
-        plannedMinutes: draft.plannedMinutes ?? 25,
-        rewardPoints: 1,
-        createdAt: nowIso(),
-      });
-      setOcrDrafts((items) => items.filter((item) => item !== draft));
+      await addCloudTasks(familyCode, items, true);
       resetTaskFilters();
-      setNotice("作业已添加到 " + selectedTaskDate);
+      setSelectedTaskDate(importDate);
+      setImportDate(null);
+      setNotice("已添加 " + items.length + " 项作业");
+      window.scrollTo(0, 0);
       await load();
-    } catch {
-      setOcrStatus("添加失败，请检查网络后再试。");
     } finally {
       setSavingTask(false);
     }
-  };
-
-  const updateOcrDraft = (draftId: string, changes: Partial<OcrDraftTask>) => {
-    setOcrDrafts((items) => items.map((item) => (item.draftId === draftId ? { ...item, ...changes } : item)));
   };
 
   if (!state.settings) {
@@ -1156,7 +1053,7 @@ function App() {
     return <Welcome themes={themes} onStudent={enterAsStudent} onParent={enterAsParent} isDefaultPassword={(state.settings.parentPassword || "admin") === "admin"} />;
   }
 
-  const outstanding = sortTasks(todayTasks.filter((task) => task.status !== "completed"), "status", subjects);
+
   const unlocked = state.badges.filter((badge) => badge.unlocked).sort((a, b) => (b.unlockedAt ?? "").localeCompare(a.unlockedAt ?? ""));
   const progress = (badge: Badge) => Math.max(0, badgeStats[badge.conditionType] ?? 0) / Math.max(1, badge.conditionValue);
   const nextBadge = state.badges.filter((badge) => !badge.unlocked).sort((a, b) => progress(b) - progress(a))[0];
@@ -1168,13 +1065,17 @@ function App() {
     <main className="app-shell min-h-screen text-slate-900" data-theme={theme}>
       {notice && <button role="status" className="app-notice" onClick={() => setNotice("")}>{notice}<X size={16} /></button>}
       {restoring && <div className="fixed inset-0 z-[90] grid place-items-center bg-slate-950/60 text-lg font-bold text-white" role="status">正在恢复备份，请勿关闭页面…</div>}
-      <div className="study-space" inert={!!(restoring || focusTask || taskToDelete || taskStartConflict || repeatTaskAction)}>
+      <div className="study-space" inert={!!(restoring || study.focus || study.sheetOpen || taskToDelete || repeatTaskAction)}>
         <header className="app-sidebar site-bar shadow-soft">
           <h1><span className="theme-logo"><Rocket size={24} /></span>成长星球</h1>
           <nav aria-label="主导航">
             {visibleTabs.map(({ id, icon: Icon, label }) => (
               <button key={id} className={activeTab === id ? "nav-button nav-button-active" : "nav-button"}
-                aria-current={activeTab === id ? "page" : undefined} onClick={() => setActiveTab(id)}>
+                aria-current={activeTab === id && !importDate ? "page" : undefined} disabled={savingTask} onClick={() => {
+                  setImportDate(null);
+                  setActiveTab(id);
+                  window.scrollTo(0, 0);
+                }}>
                 <Icon size={20} />
                 <span>{label}</span>
               </button>
@@ -1182,7 +1083,7 @@ function App() {
           </nav>
           <div className="site-tools">
             {themes}
-            <button className="role-button" onClick={switchRole} title="切换身份">
+            <button className="role-button" disabled={savingTask} onClick={switchRole} title="切换身份">
               <GraduationCap size={19} />{userRole === "parent" ? "家长" : "学生"}<span> · 切换</span>
             </button>
           </div>
@@ -1194,7 +1095,16 @@ function App() {
               <button disabled={isCloudBusy} onClick={() => void load()}>重新同步</button>
             </div>
           )}
-          {activeTab === "dashboard" && (
+          {importDate ? (
+            <HomeworkImport date={importDate} subjects={subjects} history={state.tasks.filter(t => !isTotalSession(t))}
+              config={settingsDraft.baiduOcr} onSave={saveImports} onClose={() => setImportDate(null)} />
+          ) : <>
+          {activeTab === "dashboard" && userRole === "student" && (
+            <ChildHome study={study} tasks={todayTasks} pending={outstanding} history={state.tasks} subjects={subjects}
+              name={state.settings.childName} onPhoto={() => setImportDate(currentDate)}
+              onManual={() => showPlans(true)} onPlans={() => showPlans()} />
+          )}
+          {activeTab === "dashboard" && userRole === "parent" && (
             <div className="home-grid">
               <header className="day-hero">
                 <div className="hero-copy">
@@ -1229,7 +1139,7 @@ function App() {
                         </p>
                       </div>
                       <button className={running ? "secondary-button" : "primary-button"} disabled={busyTaskId !== null}
-                        onClick={() => running ? setFocusTaskId(task.id) : void startTask(task)}>
+                        onClick={() => running ? study.open(task.id) : void study.start(task)}>
                         {running ? <Timer size={18} /> : <Play size={16} fill="currentColor" />}
                         {running ? "专注" : task.status === "paused" ? "继续" : "开始"}
                       </button>
@@ -1267,6 +1177,7 @@ function App() {
                   </div>
                 ) : <p className="home-empty">还没有勋章，请家长设置一个小目标。</p>}
               </section>
+              <TotalHistory tasks={state.tasks} date={currentDate} study={study} onRemove={requestDeleteTask} />
               <ScoreTrend exams={state.exams} subjects={visibleSubjects} />
             </div>
           )}
@@ -1276,8 +1187,8 @@ function App() {
               <div className="plan-heading">
                 <h2>学习计划</h2>
                 <div>
-                  <button className="secondary-button" aria-expanded={taskForm === "ocr"} onClick={() => setTaskForm(taskForm === "ocr" ? null : "ocr")}>
-                    <Camera size={20} />{taskForm === "ocr" ? "收起录入" : "拍照录入"}
+                  <button className="secondary-button" onClick={() => setImportDate(selectedTaskDate)}>
+                    <Camera size={20} />拍照录入
                   </button>
                   <button className="primary-button" aria-expanded={taskForm === "manual"} onClick={() => {
                     if (!editingTaskId && !taskDraft.title) setTaskDraft({ ...taskDraft, startDate: selectedTaskDate });
@@ -1383,58 +1294,6 @@ function App() {
               </Panel>
               </div>
               )}
-              {taskForm === "ocr" && (
-              <Panel title={"拍照或粘贴作业 · " + selectedTaskDate}>
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <label className="secondary-button cursor-pointer">
-                      {isRecognizing ? <Loader2 className="animate-spin" size={20} /> : <Upload size={20} />} 上传作业图片
-                      <input className="hidden" type="file" accept="image/*" onChange={(event) => event.target.files?.[0] && void recognizeImage(event.target.files[0])} />
-                    </label>
-                    {ocrStatus && <span className="font-bold text-slate-600">{ocrStatus}</span>}
-                  </div>
-                  <div className="grid gap-3 lg:grid-cols-[1fr_160px]">
-                    <textarea
-                      className="input min-h-28 py-3"
-                      placeholder="也可以把老师发的作业文字粘贴到这里，一键拆成任务"
-                      value={ocrText}
-                      onChange={(event) => setOcrText(event.target.value)}
-                    />
-                    <button className="primary-button self-start" onClick={parseManualText}>
-                      <Sparkles size={20} /> 智能拆解
-                    </button>
-                  </div>
-                  {ocrDrafts.length > 0 && (
-                    <div className="grid gap-3">
-                      {ocrDrafts.map((draft, index) => (
-                        <div className="ocr-row" key={draft.draftId}>
-                          <div className="grid flex-1 gap-2 md:grid-cols-[120px_120px_1fr_110px]">
-                            <select className="input" value={draft.category} onChange={(event) => updateOcrDraft(draft.draftId, { category: event.target.value })}>
-                              {subjects.map((subject) => (
-                                <option key={subject.id}>{subject.name}</option>
-                              ))}
-                            </select>
-                            <select className="input" value={draft.assignmentType ?? "课堂作业"} onChange={(event) => updateOcrDraft(draft.draftId, { assignmentType: event.target.value as Task["assignmentType"] })}>
-                              {assignmentTypes.map((type) => (
-                                <option key={type}>{type}</option>
-                              ))}
-                            </select>
-                            <input className="input" value={draft.title} onChange={(event) => updateOcrDraft(draft.draftId, { title: event.target.value })} />
-                            <NumberInput value={draft.plannedMinutes ?? 25} suffix="分钟" onChange={(value) => updateOcrDraft(draft.draftId, { plannedMinutes: value })} />
-                          </div>
-                          <button className="primary-button" disabled={savingTask} onClick={() => addOcrDraft(draft)}>
-                            <Plus size={20} /> 添加
-                          </button>
-                          <button className="danger-button" onClick={() => setOcrDrafts((items) => items.filter((_, itemIndex) => itemIndex !== index))}>
-                            <Trash2 size={20} /> 删除
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </Panel>
-              )}
               <section className="app-panel plan-board shadow-soft">
                 <div className="plan-date">
                   <label className="input flex items-center gap-3">
@@ -1493,6 +1352,7 @@ function App() {
                 </details>
               </section>
               <div className="grid gap-4">
+                <TotalHistory tasks={state.tasks} date={selectedTaskDate} study={study} onRemove={userRole === "parent" ? requestDeleteTask : undefined} />
                 {filteredTasks.map((task) => (
                   <article className={`task-card ${task.status === "completed" ? "task-done" : ""}`} key={task.id}>
                     <div>
@@ -1509,7 +1369,7 @@ function App() {
                       <h3 className="mt-3 break-words text-xl font-black">{task.title}</h3>
                       {task.description && <p className="mt-1 whitespace-pre-wrap break-words text-slate-600">{task.description}</p>}
                       <p className="mt-2 text-slate-600">
-                        计划 {getTaskPlannedMinutesForDate(task, selectedTaskDate)} 分钟 · 已学 {task.status === "running" ? <LiveClock task={task} /> : getTaskElapsedMinutes(task) + " 分钟"}
+                        计划 {getTaskPlannedMinutesForDate(task, selectedTaskDate)} 分钟 · {task.totalSessionId && !task.actualMinutes ? "已记入总时间" : <>已学 {task.status === "running" ? <LiveClock task={task} /> : getTaskElapsedMinutes(task) + " 分钟"}{task.estimated && "（估算）"}</>}
                         {task.autoComplete && task.rewardPoints !== 0 && " · 按时 " + task.rewardPoints + " 分"}
                         {task.autoComplete && task.overduePoints !== 0 && " · 逾期 " + task.overduePoints + " 分"}
                         {task.autoComplete && task.penaltyPoints > 0 && " · 未完成扣 " + task.penaltyPoints + " 分"}
@@ -1523,19 +1383,19 @@ function App() {
                     <div className="flex flex-wrap gap-2">
                       {task.status !== "completed" && (
                         <>
-                          <button className={task.status === "running" ? "primary-button" : "secondary-button"} disabled={busyTaskId !== null || task.status === "running"} onClick={() => startTask(task)}>
+                          <button className={task.status === "running" ? "primary-button" : "secondary-button"} disabled={busyTaskId !== null || task.status === "running"} onClick={() => study.start(task)}>
                             {busyTaskId === task.id ? <Loader2 className="animate-spin" size={20} /> : <Clock size={20} />}
                             {task.status === "paused" ? "继续" : task.status === "running" ? "已开始" : "开始"}
                           </button>
                           {task.status === "running" && (
-                            <button className="secondary-button" disabled={busyTaskId !== null} onClick={() => pauseTask(task)}>
+                            <button className="secondary-button" disabled={busyTaskId !== null} onClick={() => study.pause(task)}>
                               {busyTaskId === task.id ? <Loader2 className="animate-spin" size={20} /> : <Clock size={20} />} 暂停
                             </button>
                           )}
-                          <button className="secondary-button" onClick={() => setFocusTaskId(task.id)}>
+                          <button className="secondary-button" onClick={() => study.open(task.id)}>
                             <Target size={20} /> 专注
                           </button>
-                          <button className="success-button" disabled={busyTaskId !== null} onClick={() => completeTask(task)}>
+                          <button className="success-button" disabled={busyTaskId !== null} onClick={() => study.complete(task)}>
                             {busyTaskId === task.id ? <Loader2 className="animate-spin" size={20} /> : <CheckCircle2 size={20} />} 完成
                           </button>
                         </>
@@ -2091,6 +1951,7 @@ function App() {
               </Panel>
             </div>
           )}
+          </>}
         </section>
       </div>
       {taskToDelete && (
@@ -2153,74 +2014,18 @@ function App() {
           </section>
         </div>
       )}
-      {taskStartConflict && (
-        <div className="fixed inset-0 z-[60] grid place-items-center bg-blue-950/70 p-4">
-          <section className="w-full max-w-lg rounded-[28px] bg-white p-6 shadow-soft">
-            <div className="mx-auto grid size-14 place-items-center rounded-2xl theme-secondary-surface">
-              <Clock size={28} />
-            </div>
-            <h2 className="mt-4 text-center text-2xl font-black">已有作业正在进行</h2>
-            <p className="mt-3 rounded-2xl bg-slate-50 p-4 text-center font-bold text-slate-600">
-              是否暂停「{taskStartConflict.runningTask.title}」作业，并开始「{taskStartConflict.nextTask.title}」？
-            </p>
-            <div className="mt-5 grid gap-3 sm:grid-cols-2">
-              <button className="secondary-button justify-center" disabled={busyTaskId !== null} onClick={() => setTaskStartConflict(null)}>
-                取消
-              </button>
-              <button className="primary-button justify-center" disabled={busyTaskId !== null} onClick={() => runTaskAction(taskStartConflict.nextTask, "start", taskStartConflict.runningTask)}>
-                {busyTaskId !== null ? <Loader2 className="animate-spin" size={20} /> : <Clock size={20} />}
-                {busyTaskId !== null ? "正在切换" : "暂停并开始"}
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
-      {focusTask && (
-        <div className="fixed inset-0 z-50 grid place-items-center overflow-auto bg-slate-950/60 p-4">
-          <section className="focus-card shadow-soft" inert={!!taskStartConflict} role="dialog" aria-modal="true" aria-labelledby="focus-title">
-            <button autoFocus className="focus-close" aria-label="收起专注窗口" onClick={() => setFocusTaskId(null)}><X size={20} />收起</button>
-            <p>{focusTask.category} · {getTaskStatusLabel(focusTask.status)}</p>
-            <h2 id="focus-title">{focusTask.title}</h2>
-            {focusTask.description && <div className="mt-2 whitespace-pre-wrap text-slate-600">{focusTask.description}</div>}
-            <LiveClock task={focusTask} dial />
-            <p>计划 {focusTask.plannedMinutes ?? 0} 分钟
-              {focusTask.autoComplete && " · 完成积分 " + (completionPoints(focusTask, today()) > 0 ? "+" : "") + completionPoints(focusTask, today())}
-            </p>
-            <div className="mt-5 grid grid-cols-2 gap-3">
-              {focusTask.status === "running" ? (
-                <button className="secondary-button" disabled={!!busyTaskId} onClick={() => pauseTask(focusTask)}><Pause size={18} />暂停</button>
-              ) : (
-                <button className="primary-button" disabled={!!busyTaskId} onClick={() => startTask(focusTask)}>
-                  <Play size={18} />{focusTask.status === "paused" ? "继续" : "开始"}
-                </button>
-              )}
-              <button className="success-button" disabled={!!busyTaskId} onClick={() => completeTask(focusTask)}>
-                <CheckCircle2 size={20} />完成
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
+      <StudyDialog study={study} pending={outstanding} history={state.tasks} />
     </main>
   );
 }
 
-function LiveClock({ task, dial = false }: { task: Task; dial?: boolean }) {
+function LiveClock({ task }: { task: Task }) {
   const [, tick] = useState(0);
   useEffect(() => {
-    if (task.status !== "running") return;
     const timer = window.setInterval(() => tick((n) => n + 1), 1000);
     return () => window.clearInterval(timer);
-  }, [task.status]);
-  const seconds = elapsedSeconds(task);
-  const clock = <span role="timer" className="tabular-nums">{formatClock(seconds)}</span>;
-  if (!dial) return clock;
-  const ratio = Math.min(1, seconds / (60 * Math.max(1, task.plannedMinutes ?? 0)));
-  return (
-    <div className="clock-ring" style={{ "--progress": ratio * 360 + "deg" } as React.CSSProperties}>
-      {clock}
-    </div>
-  );
+  }, []);
+  return <span role="timer" className="tabular-nums">{formatClock(elapsedSeconds(task))}</span>;
 }
 
 function Header({ title, subtitle }: { title: string; subtitle: string }) {
@@ -2304,7 +2109,7 @@ type StudyTimelineEntry = {
   endMinute: number;
   startLabel: string;
   endLabel: string;
-  durationMinutes: number;
+  duration: string;
   estimated: boolean;
   running: boolean;
 };
@@ -2331,7 +2136,7 @@ function StudyTimeline({ days, subjects }: { days: StudyTimelineDay[]; subjects:
   return (
     <div>
       <div className="timeline-note">
-        <Clock size={18} /> 色块表示实际计时区间；虚线色块为根据实际耗时回推的旧记录。
+        <Clock size={18} /> 实线为实际计时，虚线为补录或估算。「未分科」只计总时间。
       </div>
       <div className="timeline-scroll">
         <div className="study-timeline">
@@ -2357,7 +2162,7 @@ function StudyTimeline({ days, subjects }: { days: StudyTimelineDay[]; subjects:
                       style={{ left: `${left}%`, width: `${width}%`, backgroundColor: getSubjectColor(subjects, entry.category) ?? "#6366f1" }}
                       tabIndex={0}
                       role="img"
-                      aria-label={`${entry.title}，${entry.category}，${entry.startLabel} 到 ${entry.endLabel}，${entry.durationMinutes} 分钟`}
+                      aria-label={`${entry.title}，${entry.category}，${entry.startLabel} 到 ${entry.endLabel}，${entry.duration}`}
                       onMouseEnter={(event) => setTooltip({ entry, x: clampTimelineTooltipX(event.clientX), y: event.clientY - 12 })}
                       onMouseMove={(event) => setTooltip({ entry, x: clampTimelineTooltipX(event.clientX), y: event.clientY - 12 })}
                       onMouseLeave={() => setTooltip(null)}
@@ -2379,9 +2184,9 @@ function StudyTimeline({ days, subjects }: { days: StudyTimelineDay[]; subjects:
       {tooltip && (
         <div className="timeline-tooltip" role="tooltip" style={{ left: tooltip.x, top: tooltip.y }}>
           <strong>{tooltip.entry.title}</strong>
-          <span>{tooltip.entry.category} · {tooltip.entry.running ? "进行中" : "已完成"}</span>
-          <span>{tooltip.entry.startLabel}–{tooltip.entry.endLabel} · {tooltip.entry.durationMinutes} 分钟</span>
-          <small>{tooltip.entry.estimated ? "旧记录：时间段由实际耗时回推" : "计时记录：准确开始和结束时间"}</small>
+          <span>{tooltip.entry.category} · {tooltip.entry.running ? "进行中" : "已记录"}</span>
+          <span>{tooltip.entry.startLabel}–{tooltip.entry.endLabel} · {tooltip.entry.duration}</span>
+          <small>{tooltip.entry.estimated ? "估算时间 · 补录或按耗时回推" : "计时记录：准确开始和结束时间"}</small>
         </div>
       )}
     </div>
@@ -2478,14 +2283,6 @@ function getSubjectSortRank(subjects: Subject[], name: string) {
   return subjects.find((subject) => subject.name === name)?.sortOrder ?? 999;
 }
 
-function withOcrDraftIds(drafts: OcrDraftTask[]): OcrDraftItem[] {
-  return drafts.map((draft) => ({
-    ...draft,
-    assignmentType: draft.assignmentType ?? "课堂作业",
-    draftId: crypto.randomUUID(),
-  }));
-}
-
 function getNextTaskDraft(draft: Omit<Task, "id" | "createdAt">, currentDate = today()): Omit<Task, "id" | "createdAt"> {
   const points = normalizeTaskPoints(draft);
   const startDate = draft.startDate < currentDate ? currentDate : draft.startDate;
@@ -2533,16 +2330,6 @@ function filterLedger(ledger: PointLedger[], range: LedgerRange, customFrom: str
     const date = getLocalDateFromIso(row.createdAt);
     return start <= date && date <= end;
   });
-}
-
-function getTaskMinutesForDate(task: Task, date: string) {
-  if (task.status === "completed") {
-    return isTaskCompletedOnDate(task, date) ? task.actualMinutes ?? 0 : 0;
-  }
-  if (task.status === "running" && task.startTime) {
-    return getLocalDateFromIso(task.startTime) === date ? getTaskElapsedMinutes(task) : 0;
-  }
-  return task.startDate === date ? task.actualMinutes ?? 0 : 0;
 }
 
 function getTaskPlannedMinutesForDate(task: Task, date: string) {
@@ -2727,55 +2514,37 @@ function addLocalDays(dateText: string, days: number) {
 }
 
 function buildStudyTimeline(tasks: Task[], dates: string[], deletedTaskIds: Set<string>): StudyTimelineDay[] {
-  const dateSet = new Set(dates);
   const map = new Map(dates.map((date) => [date, [] as StudyTimelineEntry[]]));
 
   for (const task of tasks) {
-    let start: Date | undefined;
-    let end: Date | undefined;
-    let estimated = false;
-    let running = false;
-
-    if (task.status === "running" && task.startTime) {
-      start = new Date(task.startTime);
-      end = new Date();
-      running = true;
-    } else if (task.status === "completed" && task.endTime) {
-      end = new Date(task.endTime);
-      if (task.startTime) start = new Date(task.startTime);
-      const recordedMinutes = Math.max(1, task.actualMinutes ?? 0);
-      const intervalMinutes = start && !Number.isNaN(start.getTime()) ? Math.floor((end.getTime() - start.getTime()) / 60000) : 0;
-      if (!start || Number.isNaN(start.getTime()) || start > end || recordedMinutes > intervalMinutes + 1) {
-        start = new Date(end.getTime() - recordedMinutes * 60000);
-        estimated = true;
+    for (const range of studyRanges(task)) {
+      const start = new Date(range.start);
+      const end = new Date(range.end);
+      for (const date of dates) {
+        if (date < toLocalDateInputValue(start) || date > toLocalDateInputValue(end) || isRepeatOccurrenceDeletedOnDate(task, date, deletedTaskIds)) continue;
+        const dayStart = parseLocalDate(date);
+        const dayEnd = new Date(dayStart);
+        dayEnd.setDate(dayEnd.getDate() + 1);
+        const segmentStart = new Date(Math.max(start.getTime(), dayStart.getTime()));
+        const segmentEnd = new Date(Math.min(end.getTime(), dayEnd.getTime()));
+        if (segmentEnd <= segmentStart) continue;
+        const startMinute = segmentStart.getHours() * 60 + segmentStart.getMinutes() + segmentStart.getSeconds() / 60;
+        const isMidnightEnd = segmentEnd.getTime() === dayEnd.getTime();
+        const endMinute = isMidnightEnd ? 1440 : segmentEnd.getHours() * 60 + segmentEnd.getMinutes() + segmentEnd.getSeconds() / 60;
+        const seconds = Math.floor((segmentEnd.getTime() - segmentStart.getTime()) / 1000);
+        map.get(date)?.push({
+          id: `${task.id}-${date}-${range.start}`,
+          title: task.title,
+          category: task.category,
+          startMinute,
+          endMinute: Math.max(startMinute + 1 / 60, endMinute),
+          startLabel: seconds < 60 ? segmentStart.toTimeString().slice(0, 8) : formatClockMinute(startMinute),
+          endLabel: seconds < 60 && !isMidnightEnd ? segmentEnd.toTimeString().slice(0, 8) : formatClockMinute(endMinute),
+          duration: seconds < 1 ? "不足 1 秒" : seconds < 60 ? seconds + " 秒" : Math.floor(seconds / 60) + " 分钟",
+          estimated: !!range.estimated,
+          running: !!range.running,
+        });
       }
-    }
-
-    if (!start || !end || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) continue;
-
-    for (let date = toLocalDateInputValue(start); date <= toLocalDateInputValue(end); date = addLocalDays(date, 1)) {
-      if (!dateSet.has(date) || isRepeatOccurrenceDeletedOnDate(task, date, deletedTaskIds)) continue;
-      const dayStart = parseLocalDate(date);
-      const dayEnd = new Date(dayStart);
-      dayEnd.setDate(dayEnd.getDate() + 1);
-      const segmentStart = new Date(Math.max(start.getTime(), dayStart.getTime()));
-      const segmentEnd = new Date(Math.min(end.getTime(), dayEnd.getTime()));
-      if (segmentEnd <= segmentStart) continue;
-      const startMinute = segmentStart.getHours() * 60 + segmentStart.getMinutes();
-      const isMidnightEnd = segmentEnd.getTime() === dayEnd.getTime();
-      const endMinute = isMidnightEnd ? 1440 : segmentEnd.getHours() * 60 + segmentEnd.getMinutes();
-      map.get(date)?.push({
-        id: `${task.id}-${date}`,
-        title: task.title,
-        category: task.category,
-        startMinute,
-        endMinute: Math.max(startMinute + 1, endMinute),
-        startLabel: formatClockMinute(startMinute),
-        endLabel: formatClockMinute(endMinute),
-        durationMinutes: Math.max(1, Math.round((segmentEnd.getTime() - segmentStart.getTime()) / 60000)),
-        estimated,
-        running,
-      });
     }
   }
 
@@ -2857,6 +2626,7 @@ function getTaskStatusClass(status: Task["status"]) {
 }
 
 function getSubjectColor(subjects: Subject[], name: string) {
+  if (name === "未分科") return "#64748b";
   return subjects.find((subject) => subject.name === name)?.color ?? "#2563eb";
 }
 

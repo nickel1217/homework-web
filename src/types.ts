@@ -8,6 +8,9 @@ export type Task = {
   assignmentType?: AssignmentType;
   title: string;
   description?: string;
+  estimated?: boolean;
+  totalSessionId?: string;
+  segments?: Array<{ start: string; end: string; estimated?: boolean }>;
   plannedMinutes?: number;
   actualMinutes?: number;
   dailyPlans?: Record<string, number>;

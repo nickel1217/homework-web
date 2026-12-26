@@ -1,14 +1,23 @@
 import type { Task } from "./types";
 
-// The database stores whole minutes. Only the active session ticks in seconds.
+// The whole-minute column includes the segments, plus any time saved before
+// segment tracking existed. Keep the precise remainder across pauses.
+export function savedTime(task: Task) {
+  const measuredMs = (task.segments ?? []).reduce((sum, segment) =>
+    sum + Date.parse(segment.end) - Date.parse(segment.start), 0);
+  const legacyMinutes = Math.max(0, (task.actualMinutes ?? 0) - Math.floor(measuredMs / 60000));
+  return { milliseconds: measuredMs + legacyMinutes * 60000, legacyMinutes };
+}
+
 export function elapsedSeconds(task: Task, now = Date.now()) {
-  const saved = Math.max(0, task.actualMinutes ?? 0) * 60;
-  if (task.status !== "running" || !task.startTime) return saved;
+  const saved = savedTime(task).milliseconds;
+  if (task.status !== "running" || !task.startTime) return Math.floor(saved / 1000);
   const start = new Date(task.startTime);
-  if (!Number.isFinite(start.getTime())) return saved;
+  if (!Number.isFinite(start.getTime())) return Math.floor(saved / 1000);
   const midnight = new Date(start);
   midnight.setHours(24, 0, 0, 0);
-  return saved + Math.max(0, Math.floor((Math.min(now, midnight.getTime()) - start.getTime()) / 1000));
+  const live = Math.max(0, Math.min(now, midnight.getTime()) - start.getTime());
+  return Math.floor((saved + live) / 1000);
 }
 
 export function formatClock(seconds: number) {

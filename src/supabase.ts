@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { validateBackup } from "./backup.ts";
+import { decodeStudyData, encodeStudyData, isTotalSession } from "./studyData.ts";
 import type { AppSettings, BackupData, Badge, ExamRecord, PointLedger, Reward, Subject, Task } from "./types";
 
 const SUPABASE_URL = "https://ufxmtxyziymozszkoajw.supabase.co";
@@ -197,14 +198,27 @@ export async function deleteCloudTaskDailyPlans(familyCode: string, taskId: stri
   if (error) throw error;
 }
 
+function editsStudyData(changes: TaskPatch) {
+  return "description" in changes || "estimated" in changes || "segments" in changes || "totalSessionId" in changes;
+}
+
 export async function updateCloudTask(familyCode: string, id: string, changes: TaskPatch) {
+  // Legacy callers without the original task must not clobber hidden timing fields.
+  if (editsStudyData(changes)) {
+    const { data, error } = await supabase.from("family_tasks").select("*").eq("family_code", familyCode).eq("id", id).single();
+    if (error) throw error;
+    if (!await updateCloudTaskIfUnchanged(familyCode, fromTaskRow(data), changes)) {
+      throw new Error("作业已变动，请刷新后再试。");
+    }
+    return;
+  }
   const { error } = await supabase.from("family_tasks").update(toTaskPatch(changes)).eq("family_code", familyCode).eq("id", id);
   if (error) throw error;
 }
 
 // The predicates and update run in one statement. Only the winning device should post points.
 export async function updateCloudTaskIfUnchanged(familyCode: string, task: Task, changes: TaskPatch): Promise<boolean> {
-  let query = supabase.from("family_tasks").update(toTaskPatch(changes))
+  let query = supabase.from("family_tasks").update(toTaskPatch(changes, task))
     .eq("family_code", familyCode)
     .eq("id", task.id)
     .eq("status", task.status)
@@ -217,6 +231,8 @@ export async function updateCloudTaskIfUnchanged(familyCode: string, task: Task,
   query = task.startTime ? query.eq("start_time", task.startTime) : query.or('start_time.is.null,start_time.eq.""');
   query = task.actualMinutes == null ? query.is("actual_minutes", null) : query.eq("actual_minutes", task.actualMinutes);
   query = task.endDate == null ? query.is("end_date", null) : query.eq("end_date", task.endDate);
+  const description = encodeStudyData(task);
+  query = description === undefined ? query.is("description", null) : query.eq("description", description);
   const { data, error } = await query.select("id");
   if (error) throw error;
   return data.length === 1;
@@ -360,11 +376,12 @@ export function getBadgeRewardPoints(badge: Badge) {
 }
 
 export function getBadgeStats(tasks: Task[], exams: ExamRecord[] = [], ledger: PointLedger[] = [], startDate?: string): BadgeStats {
-  const scopedTasks = startDate ? tasks.filter((task) => task.startDate >= startDate) : tasks;
+  const records = startDate ? tasks.filter((task) => task.startDate >= startDate) : tasks;
+  const scopedTasks = records.filter((task) => !isTotalSession(task));
   const scopedExams = startDate ? exams.filter((exam) => exam.examDate >= startDate) : exams;
   const scopedLedger = startDate ? ledger.filter((row) => getLocalDateText(row.createdAt) >= startDate) : ledger;
   const completedTasks = scopedTasks.filter((task) => task.status === "completed").length;
-  const studyMinutes = scopedTasks.reduce((sum, task) => sum + (task.actualMinutes ?? 0), 0);
+  const studyMinutes = records.reduce((sum, task) => sum + (task.actualMinutes ?? 0), 0);
   const completedDates = new Set(scopedTasks.filter((task) => task.status === "completed").map((task) => (task.endTime ? getLocalDateText(task.endTime) : task.startDate)));
   const tasksByDate = new Map<string, Task[]>();
   for (const task of scopedTasks) {
@@ -496,7 +513,7 @@ function fromTaskRow(row: TaskRow, dailyPlans?: Record<string, number>): Task {
     category: row.category,
     assignmentType: (row.assignment_type as Task["assignmentType"]) ?? "课外作业",
     title: row.title,
-    description: row.description ?? undefined,
+    ...decodeStudyData(row.description),
     plannedMinutes: row.planned_minutes ?? undefined,
     actualMinutes: row.actual_minutes ?? undefined,
     dailyPlans,
@@ -522,7 +539,7 @@ function toTaskRow(familyCode: string, task: Task): TaskRow {
     category: task.category,
     assignment_type: task.assignmentType ?? "课外作业",
     title: task.title,
-    description: task.description,
+    description: encodeStudyData(task),
     planned_minutes: task.plannedMinutes,
     actual_minutes: task.actualMinutes,
     start_time: task.startTime,
@@ -540,12 +557,12 @@ function toTaskRow(familyCode: string, task: Task): TaskRow {
   };
 }
 
-function toTaskPatch(task: TaskPatch) {
+function toTaskPatch(task: TaskPatch, previous?: Task) {
   return compact({
     category: task.category,
     assignment_type: task.assignmentType,
     title: task.title,
-    description: task.description,
+    description: editsStudyData(task) ? encodeStudyData({ ...previous, ...task }) ?? null : undefined,
     planned_minutes: task.plannedMinutes,
     actual_minutes: task.actualMinutes,
     start_time: task.startTime,

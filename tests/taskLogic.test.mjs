@@ -25,6 +25,21 @@ test("an overnight task freezes at local midnight even when the tab is asleep", 
   assert.equal(elapsedSeconds(task, 0), 120);
 });
 
+test("paused segments retain sub-minute time across resumes without duplicating stored minutes", () => {
+  const segments = [
+    { start: "2026-06-30T18:00:00.000", end: "2026-06-30T18:00:40.750" },
+    { start: "2026-06-30T18:30:00.000", end: "2026-06-30T18:30:30.750" },
+  ];
+  const saved = { ...task, segments, status: "paused", actualMinutes: 1 };
+  assert.equal(elapsedSeconds(saved), 71);
+  assert.equal(elapsedSeconds({ ...saved, actualMinutes: 0 }), 71);
+  assert.equal(elapsedSeconds({ ...saved, actualMinutes: 9 }), 8 * 60 + 71);
+  const live = { ...saved, status: "running", startTime: "2026-06-30T19:00:00" };
+  const now = Date.parse("2026-06-30T19:00:48.500");
+  assert.equal(elapsedSeconds(live, now), 120);
+  assert.equal(getTaskElapsedMinutes(live, now), 2);
+});
+
 test("the preview and award use the deadline of the individual occurrence", () => {
   const spanning = { ...task, endDate: "2026-07-05" };
   assert.equal(completionPoints(spanning, "2026-07-05"), 7);
