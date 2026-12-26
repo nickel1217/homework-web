@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   addCloudLedger, addCloudTasks, ensureCloudSeedData, fetchCloudData,
-  fetchCloudTaskDeletionIds, refreshCloudBadges, updateCloudTaskIfUnchanged,
+  fetchCloudTaskDeletionIds, refreshCloudBadges, updateCloudTaskIfUnchanged, restoreCloudBackup, upsertCloudReward,
 } from "../src/supabase.ts";
 
 // Exercise the actual query builder while keeping every request in memory.
@@ -146,4 +146,41 @@ test("a badge writes its reward only once and reports whether a refresh is neede
   assert.equal(calls[2].query.description, "eq." + calls[0].body.description);
   assert.equal(calls[2].body.unlocked, true);
   assert.equal(calls[2].body.description, "");
+});
+
+test("reward categories and icon choices survive cloud reads and backup restores without touching points", async t => {
+  let saved = [];
+  const calls = mockCloud(t, ({ method, table, body, query }) => {
+    if (method === "GET") return Response.json(table === "family_rewards" && query.offset === "0" ? saved : []);
+    if (table === "family_rewards") saved = body;
+    return new Response(null, { status: 204 });
+  });
+  const original = { id: "bike", title: "骑车", description: "周六一起出发", pointsCost: 35, icon: "Bike", category: "亲子时间", enabled: true };
+  await upsertCloudReward("demo", original);
+  assert.equal(saved[0].description, original.description);
+  assert.equal(saved[0].family_code, "demo");
+  assert.ok(!Object.hasOwn(saved[0], "category"));
+  const snapshot = await fetchCloudData("demo");
+  assert.deepEqual(snapshot.rewards, [original]);
+  const legacy = { id: "zoo", title: "动物园", icon: "Ticket", pointsCost: 120, enabled: false };
+  const unusual = { ...legacy, id: "x", icon: "@homework/reward:v1:old" };
+  const backup = { ...snapshot, rewards: [original, legacy, unusual] };
+  await restoreCloudBackup("other", JSON.parse(JSON.stringify(backup)), "merge");
+  assert.equal(saved[1].icon, "Ticket");
+  assert.equal(saved[1].family_code, "other");
+  const restored = await fetchCloudData("other");
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.rewards)), backup.rewards);
+  assert.equal(calls.filter(c => c.method !== "GET" && c.table !== "family_rewards").length, 0);
+  for (const category of ["", "  ", "全部", "可兑换", 55, "字".repeat(13)]) {
+    await assert.rejects(restoreCloudBackup("other", { ...backup, rewards: [{ ...original, category }] }, "merge"), /category/);
+  }
+});
+
+test("a family can remove the final reward without reseeding it on refresh", async t => {
+  const calls = mockCloud(t);
+  const family = { badges: [{}], rewards: [], subjects: [{}], tasks: [], settings: [{ id: "default" }] };
+  assert.equal(await ensureCloudSeedData("demo", family), false);
+  assert.equal(calls.length, 0);
+  await ensureCloudSeedData("new", { ...family, settings: [] });
+  assert.equal(calls.filter(c => c.table === "family_rewards").length, 1);
 });

@@ -49,6 +49,8 @@ const rules: Rules = {
   },
   rewards: {
     id: required, title: required, description: optional(text), pointsCost: count, icon: optional(text), enabled: bool,
+    category: optional((name) => required(name) && name === name.trim() && [...name].length <= 12
+      && name !== "全部" && name !== "可兑换"),
   },
   subjects: {
     id: required, name: required, color: (value) => text(value) && /^#[\da-f]{6}$/i.test(value),

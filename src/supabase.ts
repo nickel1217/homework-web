@@ -55,7 +55,9 @@ type ExamRow = {
 type BadgeRow = Pick<Badge, "id" | "name" | "icon" | "description" | "unlocked"> & {
   family_code: string; unlocked_at?: string | null; condition_type: string; condition_value: number;
 };
-type RewardRow = Reward & { family_code: string; points_cost: number };
+type RewardRow = Pick<Reward, "id" | "title" | "enabled"> & {
+  family_code: string; points_cost: number; icon?: string | null; description?: string | null;
+};
 type LedgerRow = {
   id: string;
   family_code: string;
@@ -122,7 +124,8 @@ export async function ensureCloudSeedData(familyCode: string, data: BackupData):
   };
 
   // An empty collection in an existing family can be a deliberate choice.
-  if (data.badges.length === 0 && data.settings.length === 0 && !data.tasks?.length && !data.ledger?.length && !data.exams?.length) {
+  const newFamily = !data.settings.length && !data.tasks?.length && !data.ledger?.length && !data.exams?.length;
+  if (data.badges.length === 0 && newFamily) {
     seed(
       "family_badges",
       [
@@ -157,7 +160,7 @@ export async function ensureCloudSeedData(familyCode: string, data: BackupData):
     );
   }
 
-  if (data.rewards.length === 0) {
+  if (data.rewards.length === 0 && newFamily) {
     seed(
       "family_rewards",
       [
@@ -664,13 +667,34 @@ function toBadgeRow(familyCode: string, badge: Badge) {
   };
 }
 
+// Use the existing nullable icon column so old families need no schema migration.
+// Keep bare icon names readable and leave the visible description untouched.
+const rewardMarker = "@homework/reward:v1:";
+
+function encodeRewardIcon({ icon, category }: Reward) {
+  if (!category && !icon?.startsWith(rewardMarker)) return icon ?? null;
+  return rewardMarker + JSON.stringify([icon ?? null, category ?? null]);
+}
+
+function decodeRewardIcon(raw?: string | null) {
+  if (raw?.startsWith(rewardMarker)) {
+    try {
+      const pair = JSON.parse(raw.slice(rewardMarker.length));
+      if (Array.isArray(pair) && pair.length === 2 && pair.every(item => item === null || typeof item === "string")) {
+        return { icon: pair[0] ?? undefined, category: pair[1] ?? undefined };
+      }
+    } catch { /* Unknown legacy icon. Leave it intact for backup and editing. */ }
+  }
+  return { icon: raw ?? undefined };
+}
+
 function fromRewardRow(row: RewardRow): Reward {
   return {
     id: row.id,
     title: row.title,
-    description: row.description,
+    description: row.description ?? undefined,
     pointsCost: row.points_cost,
-    icon: row.icon,
+    ...decodeRewardIcon(row.icon),
     enabled: row.enabled,
   };
 }
@@ -701,9 +725,9 @@ function toRewardRow(familyCode: string, reward: Reward) {
     id: reward.id,
     family_code: familyCode,
     title: reward.title,
-    description: reward.description,
+    description: reward.description ?? null,
     points_cost: reward.pointsCost,
-    icon: reward.icon,
+    icon: encodeRewardIcon(reward),
     enabled: reward.enabled,
   };
 }

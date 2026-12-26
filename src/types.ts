@@ -62,6 +62,7 @@ export type Badge = {
 export type Reward = {
   id: string;
   title: string;
+  category?: string;
   description?: string;
   pointsCost: number;
   icon?: string;

@@ -11,21 +11,15 @@ import {
   CheckCircle2,
   Clock,
   CloudSun,
-  Cookie,
   Download,
   Gift,
   GraduationCap,
-  Gamepad2,
   Home,
-  IceCreamBowl,
   Leaf,
   Loader2,
   Medal,
-  Music,
-  Palette,
   Pencil,
   Plus,
-  Popcorn,
   RotateCcw,
   Rocket,
   Save,
@@ -34,11 +28,8 @@ import {
   Star,
   Sun,
   Target,
-  Ticket,
   Timer,
   Trash2,
-  Trophy,
-  Tv,
   Upload,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -56,6 +47,7 @@ import {
   YAxis,
 } from "recharts";
 import { BadgeGoal, BadgeWall, BadgeCelebration, type BadgeFilter } from "./Badges";
+import { RewardShop } from "./RewardShop";
 import { ScoreTrend } from "./ScoreTrend";
 import { PlanetScene } from "./PlanetScene";
 import { Welcome } from "./Welcome";
@@ -76,7 +68,6 @@ import {
   addCloudTaskDeletion,
   DEFAULT_FAMILY_CODE,
   deleteCloudLedger,
-  deleteCloudReward,
   deleteCloudTask,
   deleteCloudTaskDailyPlans,
   ensureCloudSeedData,
@@ -92,7 +83,6 @@ import {
   deleteCloudSubject,
   updateCloudExam,
   upsertCloudSubject,
-  upsertCloudReward,
   upsertCloudTaskDailyPlans,
 } from "./supabase";
 import type { AppSettings, BackupData, Badge, ExamRecord, PointLedger, Reward, Subject, Task } from "./types";
@@ -130,19 +120,6 @@ const defaultRepeatHorizonDays = 90;
 const examTypes = ["单元测试", "随堂测试", "月考", "期中期末考试"];
 const grades = ["一年级", "二年级", "三年级", "四年级", "五年级", "六年级", "初一", "初二", "初三", "高一", "高二", "高三"];
 const semesters = ["上学期", "下学期"];
-const rewardIconOptions = [
-  { name: "Gift", label: "礼物", icon: Gift },
-  { name: "Tv", label: "动画", icon: Tv },
-  { name: "Gamepad2", label: "游戏", icon: Gamepad2 },
-  { name: "Popcorn", label: "电影", icon: Popcorn },
-  { name: "Cookie", label: "饼干", icon: Cookie },
-  { name: "IceCreamBowl", label: "零食", icon: IceCreamBowl },
-  { name: "BookOpen", label: "阅读", icon: BookOpen },
-  { name: "Palette", label: "画画", icon: Palette },
-  { name: "Music", label: "音乐", icon: Music },
-  { name: "Ticket", label: "门票", icon: Ticket },
-  { name: "Trophy", label: "挑战", icon: Trophy },
-] as const;
 const themeOptions: Array<{ id: ThemeId; name: string; description: string; icon: React.ElementType; colors: [string, string] }> = [
   { id: "cloud", name: "云朵蓝", description: "清爽安静，适合每天使用", icon: CloudSun, colors: ["#2563eb", "#dbeafe"] },
   { id: "candy", name: "草莓糖", description: "粉红糖果和圆点泡泡", icon: Sparkles, colors: ["#db2777", "#fce7f3"] },
@@ -245,8 +222,6 @@ function App() {
   const [ledgerRange, setLedgerRange] = useState<LedgerRange>("7d");
   const [ledgerDateFrom, setLedgerDateFrom] = useState(() => addLocalDays(today(), -6));
   const [ledgerDateTo, setLedgerDateTo] = useState(today());
-  const [rewardDraft, setRewardDraft] = useState<Reward>({ id: "", title: "", description: "", pointsCost: 20, icon: "Gift", enabled: true });
-  const [editingRewardId, setEditingRewardId] = useState<string | null>(null);
   const [statsDate, setStatsDate] = useState(today());
   const [statsRange, setStatsRange] = useState<"day" | "week" | "month">("week");
   const [ocrConfig, setOcrConfig] = useState(() => loadOcrPreferences(familyCode));
@@ -827,37 +802,6 @@ function App() {
 
   const removeLedger = async (id: string) => {
     await deleteCloudLedger(familyCode, id);
-    await load();
-  };
-
-  const saveReward = async () => {
-    if (!rewardDraft.title.trim()) return;
-    const reward: Reward = {
-      ...rewardDraft,
-      id: editingRewardId ?? (rewardDraft.id || crypto.randomUUID()),
-      title: rewardDraft.title.trim(),
-      description: rewardDraft.description?.trim(),
-      pointsCost: Math.max(0, Number(rewardDraft.pointsCost) || 0),
-      icon: rewardDraft.icon || "Gift",
-      enabled: rewardDraft.enabled,
-    };
-    await upsertCloudReward(familyCode, reward);
-    setRewardDraft({ id: "", title: "", description: "", pointsCost: 20, icon: "Gift", enabled: true });
-    setEditingRewardId(null);
-    await load();
-  };
-
-  const editReward = (reward: Reward) => {
-    setEditingRewardId(reward.id);
-    setRewardDraft({ ...reward, icon: reward.icon || "Gift" });
-  };
-
-  const removeReward = async (id: string) => {
-    await deleteCloudReward(familyCode, id);
-    if (editingRewardId === id) {
-      setEditingRewardId(null);
-      setRewardDraft({ id: "", title: "", description: "", pointsCost: 20, icon: "Gift", enabled: true });
-    }
     await load();
   };
 
@@ -1508,64 +1452,8 @@ function App() {
 
           {activeTab === "rewards" && (
             <div className="space-y-5">
-              <Header title="积分奖励" subtitle={`当前有 ${state.points} 积分，可以兑换喜欢的小奖励。`} />
-              {userRole === "parent" && (
-                <Panel title={editingRewardId ? "修改奖励" : "添加奖励"}>
-                  <div className="reward-form">
-                    <input className="input" placeholder="奖励名称" value={rewardDraft.title} onChange={(event) => setRewardDraft({ ...rewardDraft, title: event.target.value })} />
-                    <NumberInput value={rewardDraft.pointsCost} suffix="兑换分" onChange={(value) => setRewardDraft({ ...rewardDraft, pointsCost: value })} />
-                    <button className={rewardDraft.enabled ? "primary-button" : "secondary-button"} onClick={() => setRewardDraft({ ...rewardDraft, enabled: !rewardDraft.enabled })}>
-                      {rewardDraft.enabled ? "已启用" : "已停用"}
-                    </button>
-                    <button className="primary-button" onClick={saveReward}>
-                      <Save size={20} /> {editingRewardId ? "更新" : "添加"}
-                    </button>
-                  </div>
-                  <textarea
-                    className="input mt-3 min-h-24 w-full py-3"
-                    placeholder="奖励说明，例如：周末看一集动画、选择一次晚餐"
-                    value={rewardDraft.description ?? ""}
-                    onChange={(event) => setRewardDraft({ ...rewardDraft, description: event.target.value })}
-                  />
-                  <div className="icon-picker">
-                    {rewardIconOptions.map((item) => {
-                      const Icon = item.icon;
-                      const selected = (rewardDraft.icon ?? "Gift") === item.name;
-                      return (
-                        <button className={selected ? "icon-choice icon-choice-active" : "icon-choice"} key={item.name} onClick={() => setRewardDraft({ ...rewardDraft, icon: item.name })} title={item.label}>
-                          <Icon size={20} />
-                          <span>{item.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </Panel>
-              )}
-              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-                {state.rewards.map((reward) => {
-                  const RewardIcon = getRewardIcon(reward.icon);
-                  return (
-                    <article className={`reward-card ${reward.enabled ? "" : "reward-disabled"}`} key={reward.id}>
-                      <RewardIcon size={32} />
-                      <h3>{reward.title}</h3>
-                      <p>{reward.description ?? "完成学习任务后兑换"}</p>
-                      <button className="primary-button" disabled={posting || syncFailed || !reward.enabled || state.points < reward.pointsCost} onClick={() => redeemReward(reward)}>
-                        {reward.pointsCost} 分兑换
-                      </button>
-                      {userRole === "parent" && (
-                        <div className="mt-3 flex gap-2">
-                          <button className="secondary-button flex-1" onClick={() => editReward(reward)}>
-                            <Pencil size={18} /> 修改
-                          </button>
-                          <button className="icon-button" onClick={() => removeReward(reward.id)} aria-label="删除奖励">
-                            <Trash2 size={18} />
-                          </button>
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
+              <RewardShop familyCode={familyCode} rewards={state.rewards} points={state.points} parent={userRole === "parent"}
+                posting={posting} syncFailed={syncFailed} onRedeem={redeemReward} reload={load} notify={setNotice} />
               <Panel title="积分流水">
                 <div className="ledger-filter">
                   <select className="input" value={ledgerRange} onChange={(event) => setLedgerRange(event.target.value as LedgerRange)}>
@@ -1996,10 +1884,6 @@ function NumberInput({ value, onChange, suffix, className = "" }: { value: numbe
       {suffix && <span className="shrink-0 text-sm text-slate-500">{suffix}</span>}
     </label>
   );
-}
-
-function getRewardIcon(iconName?: string) {
-  return rewardIconOptions.find((item) => item.name === iconName)?.icon ?? Gift;
 }
 
 function sortTasks(tasks: Task[], sort: TaskSort, subjects: Subject[]) {

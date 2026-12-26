@@ -373,52 +373,14 @@ button:disabled {
     @apply bg-green-100 text-green-700;
   }
 
-  .reward-card {
-    @apply rounded-[28px] bg-white p-5 shadow-soft;
-  }
-
-  .reward-form,
   .ledger-form {
-    @apply grid gap-3;
-    grid-template-columns: minmax(0, 1fr) minmax(120px, 160px) minmax(120px, 140px) minmax(120px, 140px);
-  }
-
-  .ledger-form {
-    @apply mb-4;
+    @apply mb-4 grid gap-3;
     grid-template-columns: minmax(0, 1fr) minmax(110px, 150px) minmax(110px, 130px);
   }
 
   .ledger-filter {
     @apply mb-3 grid gap-3;
     grid-template-columns: minmax(160px, 220px) minmax(0, 1fr) minmax(0, 1fr);
-  }
-
-  .icon-picker {
-    @apply mt-3 flex flex-wrap gap-2;
-  }
-
-  .icon-choice {
-    @apply inline-flex min-h-10 items-center gap-2 rounded-2xl bg-slate-50 px-3 text-sm font-black text-slate-600 transition hover:bg-blue-50 hover:text-blue-700;
-  }
-
-  .icon-choice-active {
-    @apply bg-blue-600 text-white hover:bg-blue-700 hover:text-white;
-  }
-
-  .reward-disabled {
-    @apply opacity-60;
-  }
-
-  .reward-card svg {
-    @apply text-slate-400;
-  }
-
-  .reward-card h3 {
-    @apply mt-3 text-2xl font-black;
-  }
-
-  .reward-card p {
-    @apply mt-2 min-h-12 text-slate-600;
   }
 
   .ledger-row {
@@ -438,7 +400,6 @@ button:disabled {
   }
 
   @media (max-width: 920px) {
-    .reward-form,
     .ledger-form,
     .ledger-filter {
       grid-template-columns: 1fr;
@@ -527,34 +488,29 @@ body {
 .app-panel,
 .metric,
 .row-card,
-.exam-card,
-.reward-card {
+.exam-card {
   background-color: var(--theme-surface);
 }
 
 .theme-logo,
 .primary-button,
-.nav-button-active,
-.icon-choice-active {
+.nav-button-active {
   background-color: var(--theme-primary);
 }
 
 .primary-button:hover,
-.nav-button-active:hover,
-.icon-choice-active:hover {
+.nav-button-active:hover {
   background-color: var(--theme-primary-hover);
 }
 
 .secondary-button,
 .nav-button:hover,
-.icon-choice:hover,
 .theme-secondary-surface {
   background-color: var(--theme-soft);
   color: var(--theme-ink);
 }
 
-.nav-button-active:hover,
-.icon-choice-active:hover {
+.nav-button-active:hover {
   background-color: var(--theme-primary-hover);
   color: white;
 }
