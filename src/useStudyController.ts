@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { addCloudLedger, addCloudTask, updateCloudTaskIfUnchanged } from "./supabase";
+import { queueNew, queuePatch, type Changes } from "./offline";
+import { smartReminderMinutes } from "./timerCare";
 import { isTotalSession } from "./studyData";
 import { closeRun, intervalError, localDay, makeSession, reminderDue, runningStart } from "./studyLogic";
 import { completionPoints, elapsedSeconds, getTaskDueDate } from "./taskLogic";
@@ -27,8 +28,6 @@ export type RecordDraft = {
   estimated: boolean;
 };
 
-type Changes = Parameters<typeof updateCloudTaskIfUnchanged>[2];
-
 export function useStudyController({ familyCode, tasks, pending, busy, setBusy, load, notify, enabled }: Options) {
   const [focusId, setFocusId] = useState<string | null>(null);
   const [reminder, setReminder] = useState(false);
@@ -55,11 +54,12 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
       setReminder(false);
       return;
     }
+    const threshold = smartReminderMinutes(running,tasks);
     const check = () => {
       const key = running.id + running.startTime;
       const now = Date.now();
       if (document.hidden || locked.current || sheetOpen || reminder) return;
-      if (reminderDue(running, elapsedSeconds(running, now), snooze.current.key === key ? snooze.current.until : 0, now)) {
+      if (reminderDue(running, elapsedSeconds(running, now), snooze.current.key === key ? snooze.current.until : 0, now, threshold)) {
         setFocusId(running.id);
         setReminder(true);
       }
@@ -71,18 +71,18 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
       clearInterval(timer);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [running, sheetOpen, reminder, enabled]);
+  }, [running, tasks, sheetOpen, reminder, enabled]);
 
-  async function perform(id: string, run: () => Promise<void>) {
+  async function perform(id: string, run: () => void) {
     if (locked.current || busy) return false;
     locked.current = true;
     setBusy(id);
     try {
-      await run();
+      run();
       dismiss();
       return true;
-    } catch (error) {
-      notify(error instanceof StudyError ? error.message : "未确认操作是否成功，请检查网络和最新记录。");
+    } catch {
+      notify("本机保存失败，请检查浏览器剩余空间后重试。");
       return false;
     } finally {
       try {
@@ -94,23 +94,19 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
     }
   }
 
-  async function patch(task: Task, change: Changes) {
-    if (!await updateCloudTaskIfUnchanged(familyCode, task, change)) {
-      throw new StudyError("作业已在别处变动，请核对最新记录。");
-    }
+  // Queue every transition before syncing, even online. This includes the
+  // uncertain case where Wi-Fi disappears while a request is in flight.
+  function patch(task:Task, change:Changes) {
+    queuePatch(familyCode,task,change);
   }
 
-  async function finishOne(task: Task, change: Changes, date: string) {
-    await patch(task, change);
-    const points = completionPoints(task, date);
-    if (points) {
-      try {
-        await addCloudLedger(familyCode, points > 0 ? "earn" : "adjust", points,
-          (getTaskDueDate(task) < date ? "逾期完成" : "按时完成") + "作业：" + task.title, "complete:" + familyCode + ":" + task.id);
-      } catch {
-        throw new StudyError("作业已完成，积分写入未确认，请家长核对明细。");
-      }
-    }
+  function finishOne(task: Task, change: Changes, date: string) {
+    const points = completionPoints(task,date);
+    queuePatch(familyCode,task,change,points ? {
+      id:"complete:"+familyCode+":"+task.id, type:points>0?"earn":"adjust", points,
+      reason:(getTaskDueDate(task)<date?"逾期完成":"按时完成")+"作业："+task.title,
+      createdAt:new Date().toISOString(),
+    } : undefined);
     return points;
   }
 
@@ -128,11 +124,11 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
       if (error) { notify(error); return; }
     }
     const item = target ?? makeSession(now, remainingMinutes(pending, tasks, now));
-    return perform(item.id, async () => {
-      if (running) await patch(running, closeRun(running, now, false));
+    return perform(item.id, () => {
+      if (running) patch(running, closeRun(running, now, false));
       const next = { status: "running" as const, startTime: new Date(startAt).toISOString(), estimated: ago !== undefined };
-      if (target) await patch(target, next);
-      else await addCloudTask(familyCode, { ...item, ...next });
+      if (target) patch(target, next);
+      else queueNew(familyCode,[{ ...item, ...next }]);
       setFocusId(item.id);
       setSheetOpen(false);
     });
@@ -140,19 +136,19 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
 
   function pause(task: Task, end = Date.now(), estimated = false) {
     if (task.status !== "running") return;
-    return perform(task.id, async () => {
-      await patch(task, closeRun(task, end, false, runningStart(task), estimated));
+    return perform(task.id, () => {
+      patch(task, closeRun(task, end, false, runningStart(task), estimated));
     });
   }
 
   function complete(task: Task, next?: Task) {
     if (task.status === "completed" || isTotalSession(task)) return;
-    return perform(task.id, async () => {
+    return perform(task.id, () => {
       const now = Date.now();
-      const points = await finishOne(task, closeRun(task, now, true), localDay(now));
+      const points = finishOne(task, closeRun(task, now, true), localDay(now));
       close();
       if (next && next.id !== task.id && (!running || running.id === task.id)) {
-        await patch(next, { status: "running", startTime: new Date(now).toISOString(), estimated: false });
+        patch(next, { status: "running", startTime: new Date(now).toISOString(), estimated: false });
         setFocusId(next.id);
       }
       notify("完成了「" + task.title + "」" + (points ? "，积分 " + (points > 0 ? "+" : "") + points : ""));
@@ -171,21 +167,21 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
     if (!combined && !selected.length) return notify("请选择完成的作业。");
     if (allocation && (allocation.some(n => !Number.isInteger(n) || n <= 0) || allocation.length !== selected.length
       || allocation.reduce((a,b) => a+b,0) !== Math.floor((end-start)/60000))) return notify("每项至少 1 分钟，合计需与这段时间一致。");
-    return perform(current?.id ?? "record", async () => {
+    return perform(current?.id ?? "record", () => {
       let points = 0;
       if (combined) {
         const session = current ?? makeSession(start, 0);
         const change = closeRun(session, end, true, live || !current ? start : NaN, estimated);
-        if (current) await patch(current, change);
-        else await addCloudTask(familyCode, { ...session, ...change, startTime: change.startTime ?? undefined });
+        if (current) patch(current, change);
+        else queueNew(familyCode,[{ ...session, ...change, startTime: change.startTime ?? undefined }]);
         for (const item of selected) {
-          points += await finishOne(item, { status: "completed", endTime: new Date(end).toISOString(), totalSessionId: session.id }, date);
+          points += finishOne(item, { status: "completed", endTime: new Date(end).toISOString(), totalSessionId: session.id }, date);
         }
       } else {
         let cursor = start;
         for (const [i, item] of selected.entries()) {
           const until = allocation && i < selected.length - 1 ? cursor + allocation[i] * 60000 : end;
-          points += await finishOne(item, closeRun(item, until, true, cursor, estimated || !!allocation), date);
+          points += finishOne(item, closeRun(item, until, true, cursor, estimated || !!allocation), date);
           cursor = until;
         }
       }
@@ -198,5 +194,4 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
     sheetOpen, setSheetOpen, busy: !!busy };
 }
 
-class StudyError extends Error {}
 export type StudyController = ReturnType<typeof useStudyController>;

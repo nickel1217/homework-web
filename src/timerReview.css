@@ -1,0 +1,31 @@
+.timer-review, .timer-review-actions, .timer-review dialog header, .timer-review dialog footer {
+  display: flex; align-items: center; gap: .75rem;
+}
+.timer-review {
+  grid-column: 1/-1; padding: .75rem 1.1rem; border-radius: 18px; color: #7c4209;
+  background: #fffae8; border: 1px solid #ffdf8b; overflow-wrap: anywhere;
+}
+.timer-review > svg { flex-shrink: 0; }
+.timer-review > div:first-of-type { flex: 1; }
+.timer-review p { font-size: .88rem; }
+.timer-review-actions button { min-height: 44px; font-weight: 800; font-size: .92rem; }
+.timer-review-actions button:last-child { padding-inline: .9rem; border-radius: 14px; background: white; color: var(--theme-ink); }
+.timer-review dialog {
+  width: min(26rem, 93vw); max-height: 93dvh; margin: auto; padding: 1.25rem; border: 0;
+  color: #243653; border-radius: 23px; overscroll-behavior: contain;
+}
+.timer-review dialog::backdrop { background: #1221408c; }
+.timer-review dialog header, .timer-review dialog footer { justify-content: space-between; }
+.timer-review dialog header button { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: var(--theme-bg); }
+.timer-review dialog h2 { font-size: 1.2rem; font-weight: 900; }
+.timer-review dialog p { margin-block: .6rem; color: #52637a; }
+.timer-review dialog label { display: grid; gap: .4rem; margin-top: 1rem; font-weight: 750; }
+.timer-review dialog input { width: 100%; }
+.timer-review dialog p[aria-live] { color: var(--theme-ink); font-weight: 800; }
+.timer-review dialog p[role=alert] { color: #ad2841; }
+.timer-review dialog footer { margin-top: 1rem; }
+.timer-review dialog footer button { flex: 1; }
+@media (max-width: 580px) {
+  .timer-review { flex-wrap: wrap; padding: .7rem .9rem; gap: .5rem; }
+  .timer-review-actions { width: 100%; justify-content: flex-end; }
+}

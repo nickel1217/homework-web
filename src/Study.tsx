@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, Camera, Check, ChevronRight, CircleCheck, Clock3, Coffee, ListChecks, Play, Plus, RefreshCcw, Timer, Trash2, X } from "lucide-react";
+import { Notebook, NotebookViewer, type NotebookBook } from "./Notebook";
 import { PlanetScene } from "./PlanetScene";
 import { remainingMinutes, finishLabel } from "./estimate";
 import { completionPoints, elapsedSeconds, formatClock, savedTime } from "./taskLogic";
@@ -9,7 +10,7 @@ import type { Subject, Task } from "./types";
 import type { StudyController } from "./useStudyController";
 import "./study.css";
 
-type Base = { study: StudyController; pending: Task[]; history: Task[] };
+type Base = { book:NotebookBook; study: StudyController; pending: Task[]; history: Task[] };
 
 function useClock(delay: number) {
   const [, update] = useState(0);
@@ -20,12 +21,14 @@ function useClock(delay: number) {
   return Date.now();
 }
 
-export function ChildHome({ study, goal, pending, tasks, history, name, subjects, onPhoto, onManual, onPlans }: Base & {
+export function ChildHome({ book, study, goal, pending, tasks, history, name, subjects, onPhoto, onManual, onPlans }: Base & {
   goal: React.ReactNode;
   tasks: Task[]; subjects: Subject[]; name: string; onPhoto: () => void; onManual: () => void; onPlans: () => void;
 }) {
   const now = useClock(15000);
-  const [preferTotal, setTotal] = useState(!!study.total);
+  const [mode,setMode] = useState<"notebook"|"total"|"tasks">();
+  const notebook = !study.running && (mode ? mode==="notebook" : book.ready);
+  const preferTotal = notebook || (mode ? mode==="total" : !!study.total);
   const active = study.running;
   const combined = active ? isTotalSession(active) : preferTotal;
   const first = active ?? (combined ? study.total : pending[0]);
@@ -55,10 +58,11 @@ export function ChildHome({ study, goal, pending, tasks, history, name, subjects
       </section>
       <section className="kid-control app-panel shadow-soft">
         {!active && <div className="study-modes" role="group" aria-label="计时模式">
-          <button aria-pressed={!combined} onClick={() => setTotal(false)}><ListChecks size={20} />连续学习</button>
-          <button aria-pressed={combined} onClick={() => setTotal(true)}><Timer size={20} />只记总时间</button>
+          <button aria-pressed={!combined} onClick={() => setMode("tasks")}><ListChecks size={20} />连续学习</button>
+          <button aria-pressed={notebook} onClick={()=>setMode("notebook")}><Camera size={19}/>作业本</button>
+          <button aria-pressed={combined && !notebook} onClick={() => setMode("total")}><Timer size={20} />只记总时间</button>
         </div>}
-        {allDone ? <div className="kid-start">
+        {notebook ? <Notebook book={book} disabled={study.busy} onStart={()=>void study.start()}/> : allDone ? <div className="kid-start">
           <div><h3>今天的 {done} 项作业都打勾啦！</h3><span>可以收拾书包，享受自己的时间了。</span></div>
           <CircleCheck className="text-green-600" size={44} aria-hidden />
         </div> : <div className="kid-start">
@@ -142,7 +146,7 @@ export function StudyDialog(props: Base) {
   return <StudyPanel key={study.focus?.id ?? "new"} {...props} />;
 }
 
-function StudyPanel({study,pending,history}:Base) {
+function StudyPanel({book,study,pending,history}:Base) {
   const {focus:task, busy, reminder} = study;
   const total = !!task && isTotalSession(task);
   const [choosing, setChoosing] = useState(false);
@@ -164,7 +168,7 @@ function StudyPanel({study,pending,history}:Base) {
   return <div className="study-modal">
     <section className="focus-card shadow-soft" role="dialog" aria-modal="true" aria-label="学习计时">
       <button autoFocus className="focus-close" aria-label="收起专注窗口" onClick={close} disabled={busy}><X size={19}/>收起</button>
-      {study.sheetOpen ? <RecordSheet study={study} pending={pending} history={history} back={back} editTime={editTime}/> :
+      {study.sheetOpen ? <RecordSheet book={book} study={study} pending={pending} history={history} back={back} editTime={editTime}/> :
         choosing ? <>
           <h2>想先做哪一项？</h2>
           <div className="switch-list">
@@ -179,6 +183,7 @@ function StudyPanel({study,pending,history}:Base) {
             <strong>{total ? "今天写得怎么样了？" : "这项作业已经写完了吗？"}</strong>
             <div><button onClick={study.dismiss}>还在写</button><button onClick={record}>早就写完了</button></div>
           </div>}
+          {total && book.ready && <NotebookViewer book={book}/>}
           <StudyClock large task={task}/>
           {autoNext && <label className="next-pick">下一项
             <select value={upcoming.id} onChange={e=>setNextId(e.target.value)} aria-label="选择下一项">

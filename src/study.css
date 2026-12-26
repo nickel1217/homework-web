@@ -1,3 +1,15 @@
+.home-motivation { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; grid-column:1/-1; }
+.home-motivation > :only-child { grid-column:1/-1; }
+.backup-line { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; padding:.65rem 0; border-top:1px solid var(--theme-soft-strong); }
+.backup-line span, .safety-bar span { flex:1; min-width:12rem; }
+.safety-bar { flex-wrap:wrap; }
+.kid-control > .study-modes { grid-template-columns:repeat(3,minmax(0,1fr)); }
+@media(max-width:720px) {
+  .home-motivation { grid-template-columns:1fr; gap:.8rem; }
+  .kid-control > .study-modes { gap:.15rem; padding:3px; }
+  .kid-control > .study-modes button { font-size:clamp(.76rem,3.7vw,.93rem); }
+  .kid-control > .study-modes svg { display:none; }
+}
 .kid-home { display: grid; gap: 1.1rem; color: #172540; }
 .kid-hero { position:relative; isolation:isolate; background:linear-gradient(108deg,color-mix(in srgb,var(--theme-soft) 64%,white),var(--theme-soft-strong)); padding:clamp(20px, 3vw, 40px); border-radius:28px; overflow:hidden; }
 .kid-message { width:65%; font-size:1.05rem; color:var(--theme-ink); font-weight:700; }

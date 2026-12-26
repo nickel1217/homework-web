@@ -48,7 +48,13 @@ import {
 } from "recharts";
 import { badgeProgress } from "./badgeRules";
 import { BadgeGoal, BadgeWall, BadgeCelebration, type BadgeFilter } from "./Badges";
-import { RewardShop } from "./RewardShop";
+import { RewardShop, WishGoal } from "./RewardShop";
+import { Companion } from "./Companion";
+import { growCompanion, type CompanionProfile } from "./companionLogic";
+import { TimerReview } from "./TimerReview";
+import { LearningReview } from "./LearningReview";
+import { useNotebook } from "./Notebook";
+import { applyPending, cachedFamily, discardPending, flushPending, pendingWrites, queueNew, queuePatch, remember, safeSnapshot } from "./offline";
 import { ScoreTrend } from "./ScoreTrend";
 import { PlanetScene } from "./PlanetScene";
 import { Welcome } from "./Welcome";
@@ -65,7 +71,7 @@ import { closeRun, studyMinutesOn, studyRanges } from "./studyLogic";
 import {
   addCloudExam,
   addCloudLedger,
-  addCloudTasks,
+  addCloudTasks, redeemCloudReward, resolveCloudReward, saveCompanion, saveWish,
   addCloudTaskDeletion,
   DEFAULT_FAMILY_CODE,
   deleteCloudLedger,
@@ -246,14 +252,54 @@ function App() {
   const [restoring, setRestoring] = useState(false);
   const [posting, setPosting] = useState(false);
 
+  const [pendingCount,setPendingCount] = useState(0);
+  const [conflict,setConflict] = useState("");
+  const [cacheError,setCacheError] = useState(false);
+  const [snapshots,setSnapshots] = useState<BackupData[]>([]);
+  const base = useRef<BackupData|undefined>(undefined);
+  const book = useNotebook(familyCode,currentDate);
+
+  function display(data:BackupData) {
+    const settings = data.settings[0] ?? {id:"default",childName:"小朋友",badgeStartDate:today()};
+    setDeletedTaskIds(new Set(data.deletedTaskIds ?? []));
+    setState({tasks:data.tasks,exams:data.exams,badges:data.badges,rewards:data.rewards,
+      subjects:data.subjects ?? [],ledger:data.ledger ?? [],settings,points:getPointBalance(data.ledger ?? [])});
+  }
+
   const load = async () => {
     if (importing.current) return;
     const version = ++syncVersion.current;
     syncing.current = true;
     setIsCloudBusy(true);
     try {
-      const [initial, deletions] = await Promise.all([fetchCloudData(familyCode), fetchCloudTaskDeletionIds(familyCode)]);
+      const queue = pendingWrites(familyCode);
+      setPendingCount(queue.length);
+      if (queue.length && base.current) {
+        base.current = applyPending(base.current,queue);
+        display(base.current);
+      }
+      if (!navigator.onLine) throw new Error("offline");
+      let [initial, deletions] = await Promise.all([fetchCloudData(familyCode), fetchCloudTaskDeletionIds(familyCode)]);
       if (version !== syncVersion.current) return;
+      if (queue.length) {
+        const flush = ()=>flushPending(familyCode,initial,deletions);
+        const replay = navigator.locks ? await navigator.locks.request("study-sync:"+familyCode,flush) : await flush();
+        if (version !== syncVersion.current) return;
+        if (replay.conflict) {
+          setConflict(replay.conflict.after.title);
+          setSyncFailed(true);
+          setCloudStatus("云端记录有变化，本机记录未覆盖云端。");
+          setPendingCount(pendingWrites(familyCode).length);
+          base.current = {...initial,deletedTaskIds:[...deletions]};
+          display(applyPending(base.current,queue));
+          return;
+        }
+        initial = await fetchCloudData(familyCode);
+        if (version !== syncVersion.current) return;
+        base.current = {...initial,deletedTaskIds:[...deletions]};
+        setPendingCount(pendingWrites(familyCode).length);
+      }
+      setConflict("");
       const [seeded, created] = await Promise.all([
         ensureCloudSeedData(familyCode, initial),
         ensureRepeatInstances(initial.tasks, deletions),
@@ -268,24 +314,39 @@ function App() {
       ]);
       if (planned || unlocked) data = await fetchCloudData(familyCode);
       if (version !== syncVersion.current) return;
-      const settings = data.settings[0] ?? { id: "default", childName: "小朋友", badgeStartDate: today() };
-      setDeletedTaskIds(deletions);
-      setState({
-        tasks: data.tasks,
-        exams: data.exams,
-        badges: data.badges,
-        rewards: data.rewards,
-        subjects: data.subjects ?? [],
-        ledger: data.ledger ?? [],
-        settings,
-        points: getPointBalance(data.ledger ?? []),
-      });
+      const profile = data.settings[0]?.companion;
+      if (profile) {
+        const grown = growCompanion(profile,data.tasks);
+        if (profile!==grown) {
+          await saveCompanion(familyCode,profile,grown);
+          data = await fetchCloudData(familyCode);
+        }
+      }
+      if (version !== syncVersion.current) return;
+      const snapshot = {...data,deletedTaskIds:[...deletions]};
+      base.current = snapshot;
+      display(snapshot);
       setSyncFailed(false);
       setCloudStatus("家庭数据已同步");
+      void remember(familyCode,snapshot).then(()=>cachedFamily(familyCode)).then(cache=>{
+        if (cache) setSnapshots(cache.daily);
+        setCacheError(false);
+      }).catch(()=>setCacheError(true));
     } catch {
       if (version !== syncVersion.current) return;
       setSyncFailed(true);
-      setCloudStatus("同步失败，请检查网络后重试。");
+      setCloudStatus("暂时无法连接云端。");
+      if (!base.current) {
+        const cache = await cachedFamily(familyCode).catch(()=>undefined);
+        if (version !== syncVersion.current) return;
+        base.current = cache?.latest;
+        if (cache) setSnapshots(cache.daily);
+      }
+      if (base.current) {
+        const queue = pendingWrites(familyCode);
+        setPendingCount(queue.length);
+        display(applyPending(base.current,queue));
+      }
     } finally {
       if (version === syncVersion.current) {
         syncing.current = false;
@@ -377,17 +438,21 @@ function App() {
         setSelectedTaskDate((previous) => previous === currentDate ? date : previous);
         setStatsDate((previous) => previous === currentDate ? date : previous);
         setCurrentDate(date);
-      } else if (userRole && !isCloudBusy && !busyTaskId && !savingTask && state.settings) {
+      } else if ((userRole || syncFailed) && !isCloudBusy && !busyTaskId && !savingTask) {
         void load();
       }
     };
     const interval = window.setInterval(refresh, 60000);
+    window.addEventListener("online", refresh);
+    window.addEventListener("offline", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       window.clearInterval(interval);
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("offline", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [currentDate, userRole, isCloudBusy, busyTaskId, savingTask, state.settings]);
+  }, [currentDate, userRole, isCloudBusy, busyTaskId, savingTask, state.settings, syncFailed]);
 
   useEffect(() => {
     if (!notice) return;
@@ -527,6 +592,7 @@ function App() {
 
   const addTask = async () => {
     if (savingTask) return;
+    if (editingTaskId && syncFailed) return setTaskFormError("修改已有计划需联网，当前可以新增作业。");
     if (!taskDraft.title.trim()) return setTaskFormError("请填写作业名称。");
     if (!taskDraft.startDate || (taskDraft.endDate && taskDraft.endDate < taskDraft.startDate)) {
       return setTaskFormError("请检查日期，结束日期不能早于开始日期。");
@@ -554,7 +620,7 @@ function App() {
           return setTaskFormError("部分作业已变动，请核对后再修改。");
         }
       } else {
-        await addCloudTasks(familyCode, buildRepeatSeriesTasks(task));
+        queueNew(familyCode,buildRepeatSeriesTasks(task));
       }
       setSelectedTaskDate(task.startDate);
       resetTaskFilters();
@@ -596,6 +662,7 @@ function App() {
   };
 
   const enterAsParent = (password: string) => {
+    if (syncFailed && !state.settings?.parentPassword) {setNotice("请联网后验证家长密码。");return false;}
     if (!state.settings || password.trim() !== (state.settings.parentPassword || "admin")) return false;
     localStorage.setItem(userRoleKey, "parent");
     setUserRole("parent");
@@ -619,6 +686,7 @@ function App() {
   };
 
   const deleteTask = async (task: Task, scope: "single" | "series" = "single") => {
+    if (syncFailed || pendingWrites(familyCode).length) return setNotice("同步完成后才能删除。");
     setBusyTaskId(task.id);
     try {
       setCloudStatus(`正在删除：${task.title}`);
@@ -690,6 +758,7 @@ function App() {
   };
 
   const addExam = async () => {
+    if (syncFailed) return setExamError("成绩需要联网保存，请先同步。");
     if (!examDraft.examDate) return setExamError("请选择考试日期。");
     if (!examDraft.examName.trim()) {
       setExamError("请填写考试名称。");
@@ -742,11 +811,13 @@ function App() {
   };
 
   const removeExam = async (id: string) => {
+    if (syncFailed) return setNotice("同步完成后才能删除成绩。");
     await deleteCloudExam(familyCode, id);
     await load();
   };
 
   const saveSubject = async () => {
+    if (syncFailed) return setNotice("同步完成后才能保存科目。");
     if (!subjectDraft.name.trim()) return;
     if (subjects.some((s) => s.id !== subjectDraft.id && s.name === subjectDraft.name.trim())) return setNotice("这个科目已经存在。");
     const oldName = subjects.find((s) => s.id === subjectDraft.id)?.name;
@@ -764,6 +835,7 @@ function App() {
   };
 
   const removeSubject = async (subject: Subject) => {
+    if (syncFailed) return setNotice("同步完成后才能删除科目。");
     if (state.tasks.some((task) => task.category === subject.name) || state.exams.some((exam) => exam.subject === subject.name)) {
       setNotice("这个科目已有任务或成绩，暂时不能删除。");
       return;
@@ -787,11 +859,46 @@ function App() {
     }
   };
 
-  const redeemReward = (reward: Reward) => {
+  async function walletAction(action:()=>Promise<string>) {
+    if (posting || syncFailed || pendingWrites(familyCode).length) return setNotice("请等学习记录同步完成后再试。");
+    setPosting(true);
+    try { setNotice(await action()); }
+    catch { setNotice("操作结果未确认，请先核对奖励与积分记录。"); }
+    finally { await load(); setPosting(false); }
+  }
+
+  const redeemReward = (reward:Reward) => {
     if (posting || !reward.enabled || state.points < reward.pointsCost) return;
     if (!window.confirm("用 " + reward.pointsCost + " 积分兑换「" + reward.title + "」吗？")) return;
-    return postLedger("spend", -reward.pointsCost, "兑换奖励：" + reward.title);
+    return walletAction(async()=>{
+      if (!await redeemCloudReward(familyCode,reward)) return "奖励或余额已更新，请核对最新记录。";
+      if (state.settings?.wishId===reward.id) await saveWish(familyCode,"",reward.id);
+      return "已兑换，等待家长兑现。";
+    });
   };
+
+  const onResolve = (row:PointLedger,status:"fulfilled"|"cancelled")=>walletAction(async()=>{
+    if (userRole!=="parent" || !await resolveCloudReward(familyCode,row,status)) return "这份奖励已处理，请查看最新记录。";
+    return status==="cancelled" ? "已取消，积分已退回。" : "奖励已兑现！";
+  });
+
+  const onWish = (id:string)=>walletAction(async()=>{
+    await saveWish(familyCode,id,state.settings?.wishId);
+    return id ? "心愿已放到首页。" : "已取消心愿。";
+  });
+
+  async function onCompanion(next:CompanionProfile) {
+    if (syncFailed) throw new Error("联网后再保存伙伴吧。");
+    const saved = await saveCompanion(familyCode,state.settings?.companion,next);
+    await load();
+    if (!saved) throw new Error("另一台设备刚刚更新了伙伴，请重新打开。");
+  }
+
+  async function onFix(task:Task,change:Partial<Task>) {
+    queuePatch(familyCode,task,change);
+    await load();
+    if (pendingWrites(familyCode).some(op=>op.after.id===task.id)) setNotice("修正已暂存，等待同步。");
+  }
 
   const saveManualLedger = () => {
     if (!ledgerDraft.reason.trim() || !Number.isInteger(ledgerDraft.points) || ledgerDraft.points === 0) {
@@ -805,30 +912,50 @@ function App() {
     await load();
   };
 
-  const downloadBackup = async () => {
-    const backup: BackupData = {
+  function currentBackup():BackupData {
+    return {
       tasks: state.tasks.filter((task) => !deletedTaskIds.has(task.id)),
       deletedTaskIds: [...deletedTaskIds],
       exams: state.exams,
       badges: state.badges,
       rewards: state.rewards,
       subjects: state.subjects,
-      settings: state.settings ? [{ id: state.settings.id, childName: state.settings.childName, parentPassword: state.settings.parentPassword ?? "admin", badgeStartDate: state.settings.badgeStartDate ?? today() }] : [],
+      settings: state.settings ? [state.settings] : [],
       ledger: state.ledger,
       exportedAt: nowIso(),
     };
-    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+  }
+
+  function download(data:BackupData, label:string) {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `homework-backup-${today()}.json`;
+    a.download = "homework-"+label+".json";
     a.click();
     URL.revokeObjectURL(url);
-  };
+  }
+
+  async function useCloudVersion() {
+    const items = pendingWrites(familyCode);
+    const blocked = items[0]?.after.id;
+    if (!blocked || !window.confirm("仅放弃「"+items[0].after.title+"」尚未同步的本机操作，改用云端记录？建议先下载本机副本。")) return;
+    discardPending(familyCode,items.filter(op=>op.after.id===blocked).map(op=>op.id));
+    setConflict("");
+    await load();
+  }
+
+  async function restoreSnapshot(snapshot:BackupData) {
+    if (syncFailed || !state.settings?.parentPassword) return;
+    const settings = snapshot.settings.map(s=>({...s,parentPassword:state.settings!.parentPassword}));
+    await importBackup(new File([JSON.stringify({...snapshot,settings})],"snapshot.json"),"overwrite");
+  }
 
   const importBackup = async (file: File, mode: "overwrite" | "merge") => {
     try {
+      if (syncFailed || pendingWrites(familyCode).length) return setNotice("请等本机记录同步后再导入。");
       const backup = parseBackup(await file.text());
+      for (const s of backup.settings) s.parentPassword ??= state.settings?.parentPassword;
       const counts = [backup.tasks.length + " 项作业", backup.exams.length + " 条成绩", backup.badges.length + " 枚勋章", backup.ledger ? backup.ledger.length + " 条积分记录" : "保留现有积分记录"];
       const warning = mode === "overwrite" ? "将覆盖当前家庭的数据，空列表也会覆盖原记录。建议先导出现有备份。确认继续吗？" : "要把这些记录合并到当前家庭吗？同 ID 的勋章和积分流水将保留当前记录。";
       if (!window.confirm(counts.join("，") + "。\n" + warning)) return;
@@ -849,6 +976,7 @@ function App() {
   };
 
   const saveSettings = async () => {
+    if (syncFailed) return setNotice("设置需要联网保存。");
     const parentPassword = settingsDraft.parentPassword?.trim();
     if (!parentPassword) return setNotice("家长密码不能为空。");
     if (!settingsDraft.childName.trim()) return setNotice("请填写孩子的称呼。");
@@ -866,6 +994,7 @@ function App() {
   const saveFamilyCode = async () => {
     const nextCode = familyCodeDraft.trim();
     if (!nextCode) return;
+    if (nextCode!==familyCode && pendingWrites(familyCode).length) return setNotice("请先同步本机记录，再切换家庭。");
     localStorage.setItem(familyCodeKey, nextCode);
     if (nextCode === familyCode) return void load();
     localStorage.removeItem(userRoleKey);
@@ -881,7 +1010,7 @@ function App() {
     }));
     setSavingTask(true);
     try {
-      await addCloudTasks(familyCode, items, true);
+      queueNew(familyCode,items);
       resetTaskFilters();
       setSelectedTaskDate(importDate);
       setImportDate(null);
@@ -916,6 +1045,14 @@ function App() {
   }
 
 
+  const widgets = <>
+    <TimerReview tasks={state.tasks} familyCode={familyCode} today={currentDate} onFix={onFix} />
+    <div className="home-motivation">
+      <Companion profile={state.settings.companion} today={currentDate} disabled={syncFailed} onSave={onCompanion}/>
+      <WishGoal rewards={state.rewards} points={state.points} wishId={state.settings.wishId}
+        parent={userRole==="parent"} ledger={state.ledger} onVisit={()=>{setActiveTab("rewards");window.scrollTo(0,0);}}/>
+    </div>
+  </>;
   const wall = { badges: state.badges, ...progress, pinned, ledger: state.ledger, familyCode };
   const visitBadges = (filter: BadgeFilter = "all") => {
     setBadgeFilter(filter);
@@ -956,10 +1093,16 @@ function App() {
           </div>
         </header>
         <section className="min-w-0 pb-10">
-          {syncFailed && (
-            <div className="sync-error" role="alert">
-              <span>{cloudStatus}当前显示的是上次同步的数据。</span>
-              <button disabled={isCloudBusy} onClick={() => void load()}>重新同步</button>
+          {(syncFailed || pendingCount>0) && (
+            <div className="sync-error safety-bar" role="status">
+              <span>{conflict ? "「"+conflict+"」有不同版本。请家长核对本机与云端记录。" :
+                syncFailed ? "当前使用本机记录，联网后会自动同步。" : "正在同步…"}
+                {pendingCount>0 && " 本机待同步 "+pendingCount+" 项。"}</span>
+              <button disabled={isCloudBusy} onClick={()=>void load()}>重新同步</button>
+              {userRole==="parent" && conflict && <>
+                <button onClick={()=>download(safeSnapshot(currentBackup()),"pending-"+today())}>下载本机副本</button>
+                <button disabled={isCloudBusy} onClick={useCloudVersion}>采用云端记录</button>
+              </>}
             </div>
           )}
           {importDate ? (
@@ -967,7 +1110,7 @@ function App() {
               config={ocrConfig} onSave={saveImports} onClose={() => setImportDate(null)} />
           ) : <>
           {activeTab === "dashboard" && userRole === "student" && (
-            <ChildHome goal={<BadgeGoal wall={wall} student onVisit={() => visitBadges()} />} study={study} tasks={todayTasks} pending={outstanding} history={state.tasks} subjects={subjects}
+            <ChildHome book={book} goal={<>{widgets}<BadgeGoal wall={wall} student onVisit={() => visitBadges()} /></>} study={study} tasks={todayTasks} pending={outstanding} history={state.tasks} subjects={subjects}
               name={state.settings.childName} onPhoto={() => setImportDate(currentDate)}
               onManual={() => showPlans(true)} onPlans={() => showPlans()} />
           )}
@@ -1022,6 +1165,7 @@ function App() {
                 )}
                 {outstanding.length > 3 && <button className="more-tasks" onClick={() => showPlans()}>还有 {outstanding.length - 3} 项待完成<ChevronRight size={16} /></button>}
               </section>
+              {widgets}
               <BadgeGoal wall={wall} onVisit={() => visitBadges()} />
               <TotalHistory tasks={state.tasks} date={currentDate} study={study} onRemove={requestDeleteTask} />
               <ScoreTrend exams={state.exams} subjects={visibleSubjects} />
@@ -1371,6 +1515,8 @@ function App() {
           {activeTab === "stats" && (
             <div className="space-y-5">
               <Header title="学习统计" subtitle="用图表看见时间、完成率和科目分布。" />
+              <LearningReview tasks={state.tasks} exams={state.exams} badges={state.badges} ledger={state.ledger}
+                today={currentDate} deletedTaskIds={deletedTaskIds} />
               <Panel title="统计范围">
                 <div className="stats-controls">
                   <input className="input" type="date" value={statsDate} onChange={(event) => setStatsDate(event.target.value || today())} />
@@ -1453,6 +1599,7 @@ function App() {
           {activeTab === "rewards" && (
             <div className="space-y-5">
               <RewardShop familyCode={familyCode} rewards={state.rewards} points={state.points} parent={userRole === "parent"}
+                ledger={state.ledger} wishId={state.settings.wishId} onWish={onWish} onResolve={onResolve}
                 posting={posting} syncFailed={syncFailed} onRedeem={redeemReward} reload={load} notify={setNotice} />
               <Panel title="积分流水">
                 <div className="ledger-filter">
@@ -1493,7 +1640,7 @@ function App() {
                       </div>
                       <div className="flex items-center gap-2">
                         <strong className={row.points >= 0 ? "text-green-600" : "text-red-500"}>{row.points > 0 ? `+${row.points}` : row.points}</strong>
-                        {userRole === "parent" && (
+                        {userRole === "parent" && !row.redemption && !syncFailed && (
                           <button className="icon-button" onClick={() => removeLedger(row.id)} aria-label="删除积分条目">
                             <Trash2 size={16} />
                           </button>
@@ -1601,7 +1748,7 @@ function App() {
               <Panel title="数据备份">
                 <p className="mb-3 text-sm text-slate-600">备份含家长密码和学习记录，请妥善保管。覆盖前请先导出现有数据。</p>
                 <div className="flex flex-wrap gap-3">
-                  <button className="primary-button" onClick={downloadBackup}>
+                  <button className="primary-button" onClick={()=>download(currentBackup(),"backup-"+today())}>
                     <Download size={20} /> 导出 JSON
                   </button>
                   <label className="secondary-button cursor-pointer">
@@ -1621,6 +1768,17 @@ function App() {
                     }} />
                   </label>
                 </div>
+              </Panel>
+              <Panel title="本机自动备份">
+                <p className="mb-3 text-sm text-slate-600">保留最近 7 个使用日首次成功同步的记录，仅限此浏览器。不含密码、识别码或照片。恢复时保留当前家长密码。</p>
+                {cacheError && <p role="alert">本机备份不可用，请检查存储空间并手动导出 JSON。</p>}
+                {!snapshots.length && <p>首次成功同步后显示备份。</p>}
+                {snapshots.map(s=><div className="backup-line" key={s.exportedAt}>
+                  <span>{formatDateTime(s.exportedAt!)} · {s.tasks.length} 条作业与计时</span>
+                  <button className="secondary-button" onClick={()=>download(s,"local-"+s.exportedAt!.slice(0,10))}>下载</button>
+                  <button className="secondary-button" disabled={syncFailed || restoring || isCloudBusy || !!pendingCount}
+                    onClick={()=>restoreSnapshot(s)}>恢复</button>
+                </div>)}
               </Panel>
               <Panel title="拍照识别">
                 <OcrSettings familyCode={familyCode} current={ocrConfig} onSave={setOcrConfig} />
@@ -1690,7 +1848,7 @@ function App() {
           </section>
         </div>
       )}
-      <StudyDialog study={study} pending={outstanding} history={state.tasks} />
+      <StudyDialog book={book} study={study} pending={outstanding} history={state.tasks} />
     </main>
   );
 }

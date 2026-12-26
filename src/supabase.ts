@@ -1,4 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
+import { validCompanion, type CompanionProfile } from "./companionLogic.ts";
+import { encodeLedgerReason, decodeLedgerReason, validRedemptionRow } from "./redemptions.ts";
 import { validateBackup } from "./backup.ts";
 import { decodeStudyData, encodeStudyData } from "./studyData.ts";
 import { allBasicEarned, badgeProgress, isCollectionBadge, decodeBadgeDetails, encodeBadgeDetails, getBadgeRewardPoints, nextKey, seriesAwards, validBadge } from "./badgeRules.ts";
@@ -112,7 +114,7 @@ export async function fetchCloudData(familyCode: string): Promise<BackupData> {
     rewards: rewards.map(fromRewardRow),
     subjects: subjects.map(fromSubjectRow),
     ledger: ledger.map(fromLedgerRow),
-    settings: settings.map(fromSettingsRow),
+    settings: familySettings(settings),
     exportedAt: new Date().toISOString(),
   };
 }
@@ -282,15 +284,15 @@ export async function deleteCloudSubject(familyCode: string, id: string) {
   if (error) throw error;
 }
 
-export async function addCloudLedger(familyCode: string, type: PointLedger["type"], points: number, reason: string, id?: string) {
+export async function addCloudLedger(familyCode: string, type: PointLedger["type"], points: number, reason: string, id?: string, createdAt = new Date().toISOString()) {
   await upsertRows("family_ledger", [
     {
       id: id ?? crypto.randomUUID(),
       family_code: familyCode,
       type,
       points,
-      reason,
-      created_at: new Date().toISOString(),
+      reason:encodeLedgerReason({reason}),
+      created_at: createdAt,
     },
   ], id !== undefined);
 }
@@ -357,6 +359,83 @@ export async function deleteCloudBadge(familyCode: string, id: string, original?
   return data.length === 1;
 }
 
+// Keep the primary settings row compatible with older clients. These reserved
+// records sort after "default" and are independently updated per family.
+const companionKey = "zz-companion-v1";
+const wishKey = "zz-wish-v1";
+function familySettings(rows:SettingsRow[]) {
+  const settings = rows.filter(r=>r.id!==companionKey && r.id!==wishKey).map(fromSettingsRow);
+  if (!settings.length) return settings;
+  const raw = rows.find(r=>r.id===companionKey)?.child_name;
+  if (raw) {
+    const profile = JSON.parse(raw);
+    if (!validCompanion(profile)) throw new Error("成长档案格式有误。");
+    settings[0].companion = profile;
+  }
+  const wish = rows.find(r=>r.id===wishKey)?.child_name;
+  if (wish) settings[0].wishId = wish;
+  return settings;
+}
+
+function prefRow(family:string,id:string,value:string) {
+  return {family_code:family,id,child_name:value,parent_password:"",badge_start_date:null};
+}
+
+// Compare the version before changing an established companion, without putting
+// years of earned dates into the URL. A concurrent adoption must never reset XP.
+export async function saveCompanion(family:string, previous:CompanionProfile|undefined, next:CompanionProfile) {
+  if (!validCompanion(next) || (previous && (previous.adoptedAt!==next.adoptedAt ||
+      previous.days.some(d=>!next.days.includes(d))))) throw new Error("请核对伙伴的成长记录。");
+  const raw = JSON.stringify({revision:crypto.randomUUID(),adoptedAt:next.adoptedAt,name:next.name,outfit:next.outfit,days:next.days});
+  const revision = previous?.revision;
+  const result = !previous
+    ? await supabase.from("family_settings").upsert([prefRow(family,companionKey,raw)],{ignoreDuplicates:true}).select("id")
+    : await supabase.from("family_settings").update({child_name:raw}).eq("family_code",family).eq("id",companionKey)
+      .like("child_name",'{"revision":"'+revision+'",%').select("id");
+  if (result.error) throw result.error;
+  return result.data.length === 1;
+}
+
+export async function saveWish(family:string, id:string, previous?:string) {
+  if (id) return upsertRows("family_settings",[prefRow(family,wishKey,id)]);
+  if (!previous) return;
+  const {error} = await supabase.from("family_settings").delete().eq("family_code",family).eq("id",wishKey).eq("child_name",previous);
+  if (error) throw error;
+}
+
+export async function redeemCloudReward(family:string, reward:Reward) {
+  const [entries,items] = await Promise.all([
+    selectRows<LedgerRow>("family_ledger",family),selectRows<RewardRow>("family_rewards",family),
+  ]);
+  const current = items.find(r=>r.id===reward.id && r.enabled);
+  const ledger = entries.map(fromLedgerRow);
+  if (!current || current.points_cost !== reward.pointsCost || current.title!==reward.title ||
+      getPointBalance(ledger)<reward.pointsCost || ledger.some(r=>r.redemption?.rewardId===reward.id && r.redemption.status==="pending")) return false;
+  // Simultaneous redemptions on the same ledger compete for one unique slot.
+  const prefix = "redeem:"+family+":";
+  const seq = ledger.reduce((n,r)=>r.id.startsWith(prefix) ? Math.max(n,Number(r.id.slice(prefix.length))||0) : n,0)+1;
+  const row:PointLedger = {id:prefix+seq,type:"spend",points:-reward.pointsCost,
+    reason:"兑换奖励："+reward.title,createdAt:new Date().toISOString(),
+    redemption:{rewardId:reward.id,title:reward.title,icon:reward.icon,cost:reward.pointsCost,status:"pending"}};
+  if (!validRedemptionRow(row)) return false;
+  const {data,error} = await supabase.from("family_ledger").upsert([toLedgerRow(family,row)],{ignoreDuplicates:true}).select("id");
+  if (error) throw error;
+  return data.length===1;
+}
+
+export async function resolveCloudReward(family:string, row:PointLedger, status:"fulfilled"|"cancelled") {
+  if (!validRedemptionRow(row) || row.redemption?.status!=="pending") return false;
+  const cancel = status==="cancelled";
+  const next:PointLedger = {...row,redemption:{...row.redemption,status,resolvedAt:new Date().toISOString()},
+    type:cancel?"adjust":"spend",points:cancel?0:row.points,
+    reason:cancel ? "已取消，已退 "+row.redemption.cost+" 分："+row.redemption.title : "已兑现："+row.redemption.title};
+  const {data,error} = await supabase.from("family_ledger")
+    .update({reason:encodeLedgerReason(next),type:next.type,points:next.points})
+    .match({family_code:family,id:row.id,type:"spend",points:row.points,reason:encodeLedgerReason(row)}).select("id");
+  if (error) throw error;
+  return data.length===1;
+}
+
 export async function updateCloudSettings(familyCode: string, settings: AppSettings) {
   await upsertRows("family_settings", [{ id: settings.id, family_code: familyCode, child_name: settings.childName, parent_password: settings.parentPassword ?? "admin", badge_start_date: settings.badgeStartDate }]);
 }
@@ -390,6 +469,12 @@ export async function restoreCloudBackup(familyCode: string, input: BackupData, 
       badge_start_date: setting.badgeStartDate,
     })),
   };
+  const preferences:object[] = [];
+  const profile = backup.settings[0]?.companion;
+  if (profile) preferences.push(prefRow(familyCode,companionKey,JSON.stringify({
+    revision:crypto.randomUUID(), adoptedAt:profile.adoptedAt, name:profile.name, outfit:profile.outfit, days:profile.days,
+  })));
+  if (backup.settings[0]?.wishId) preferences.push(prefRow(familyCode,wishKey,backup.settings[0].wishId));
   // Missing collections in legacy backups are not instructions to clear those tables.
   if (backup.subjects) tables.family_subjects = backup.subjects.map((subject) => toSubjectRow(familyCode, subject));
   if (backup.ledger) {
@@ -398,6 +483,7 @@ export async function restoreCloudBackup(familyCode: string, input: BackupData, 
     const targetIds = new Set<string>();
     tables.family_ledger = backup.ledger.map((row) => {
       const local = toLedgerRow(familyCode, row);
+      if (row.redemption && /^redeem:.*:\d+$/.test(row.id)) local.id = "redeem:"+familyCode+":"+row.id.split(":").at(-1);
       if (row.id.startsWith("badge-reward:")) {
         const owner = backup.badges.find(badge => row.id.endsWith(":" + badge.id));
         if (owner) local.id = badgeRewardId(familyCode, owner.id);
@@ -414,6 +500,7 @@ export async function restoreCloudBackup(familyCode: string, input: BackupData, 
       family_code: familyCode, task_id, created_at: new Date().toISOString(),
     })));
   }
+  await upsertRows("family_settings",preferences,mode==="merge");
   await Promise.all(Object.entries(tables).map(([table, rows]) =>
     // Merging an older backup must not relock a badge or change an issued reward.
     upsertRows(table, rows, mode === "merge" && (table === "family_badges" || table === "family_ledger")),
@@ -780,7 +867,7 @@ function fromLedgerRow(row: LedgerRow): PointLedger {
     id: row.id,
     type: row.type,
     points: row.points,
-    reason: row.reason,
+    ...decodeLedgerReason(row.reason ?? ""),
     createdAt: row.created_at,
   };
 }
@@ -791,7 +878,7 @@ function toLedgerRow(familyCode: string, row: PointLedger): LedgerRow {
     family_code: familyCode,
     type: row.type,
     points: row.points,
-    reason: row.reason,
+    reason: encodeLedgerReason(row),
     created_at: row.createdAt,
   };
 }

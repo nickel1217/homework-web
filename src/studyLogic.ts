@@ -120,8 +120,8 @@ export function suggestSplit(tasks: Task[], minutes: number) {
   });
 }
 
-export function reminderDue(task: Task, elapsed: number, snoozeUntil: number, now: number) {
+export function reminderDue(task: Task, elapsed: number, snoozeUntil: number, now: number, suggested?:number) {
   if (task.status !== "running" || now < snoozeUntil) return false;
   const threshold = isTotalSession(task) && !task.plannedMinutes ? 30 : (task.plannedMinutes || 25) + 5;
-  return elapsed >= threshold * 60;
+  return elapsed >= (suggested ?? threshold) * 60;
 }

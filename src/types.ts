@@ -94,7 +94,17 @@ export type Subject = {
   sortOrder: number;
 };
 
+export type Redemption = {
+  rewardId: string;
+  title: string;
+  icon?: string;
+  cost: number;
+  status: "pending" | "fulfilled" | "cancelled";
+  resolvedAt?: string;
+};
+
 export type PointLedger = {
+  redemption?: Redemption;
   id: string;
   type: "earn" | "spend" | "adjust";
   points: number;
@@ -103,6 +113,8 @@ export type PointLedger = {
 };
 
 export type AppSettings = {
+  companion?: import("./companionLogic").CompanionProfile;
+  wishId?: string;
   id: string;
   childName: string;
   parentPassword?: string;

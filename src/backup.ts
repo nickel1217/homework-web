@@ -1,4 +1,6 @@
-import type { BackupData } from "./types";
+import { validCompanion } from "./companionLogic.ts";
+import { validRedemption, validRedemptionRow } from "./redemptions.ts";
+import type { BackupData, PointLedger } from "./types";
 import { badgeCategories, badgeConditions, periodLabels, validBadge, validBadgePoints, validLevels } from "./badgeRules.ts";
 import { isSessionId, isStudyDate as date, isStudyTimestamp as timestamp, isTotalSession, validSegments } from "./studyData.ts";
 
@@ -61,9 +63,11 @@ const rules: Rules = {
     showOnHome: bool, sortOrder: integer,
   },
   ledger: {
+    redemption: optional(validRedemption),
     id: required, type: choice("earn", "spend", "adjust"), points: integer, reason: text, createdAt: timestamp,
   },
   settings: {
+    companion: optional(validCompanion), wishId: optional(required),
     id: required, childName: required, parentPassword: optional(required), badgeStartDate: optional(date),
     baiduOcr: optional((config) => object(config) && choice("proxy", "local")(config.mode)
       && [config.proxyUrl, config.apiKey, config.secretKey].every(optional(text))),
@@ -99,6 +103,8 @@ function readRows<K extends Table>(table: K, rows: unknown): Row<K>[] {
       names.add(row.name);
     }
     if (table === "tasks" && row.status === "running" && !row.startTime) throw new Error(`${context}缺少计时开始时间。`);
+    if (table === "ledger" && !validRedemptionRow(result as PointLedger)) throw new Error(`${context}兑换状态与积分不一致。`);
+    if (table === "settings" && ["zz-companion-v1","zz-wish-v1"].includes(record.id)) throw new Error(`${context}设置标识无效。`);
     if (table === "badges") {
       if (!validBadge(result as BackupData["badges"][number])) throw new Error(`${context}目标无效。`);
       if (row.awardingAt && (row.unlocked || row.unlockedAt)) throw new Error(`${context}发放状态不一致。`);

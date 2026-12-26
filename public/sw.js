@@ -1,31 +1,45 @@
-const CACHE_NAME = "homework-web-shell-v1";
-const SHELL_URLS = ["/homework-web/", "/homework-web/manifest.webmanifest", "/homework-web/pwa-icon.svg"];
+const CACHE_NAME = "homework-web-shell-v2";
+const ROOT = "/homework-web/";
 
-self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_URLS)));
-  self.skipWaiting();
+// A first visit loads the entry script before a new worker controls the page.
+// Cache the exact hashed JS/CSS referenced by the HTML before publishing it as
+// the offline fallback. Don't replace a usable copy with an incomplete update.
+async function saveShell(response) {
+  if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) return;
+  const html = await response.clone().text();
+  const assets = [...html.matchAll(/(?:src|href)="(\/homework-web\/assets\/[^"]+\.(?:js|css))"/g)].map(match=>match[1]);
+  if (!assets.length) return;
+  const cache = await caches.open(CACHE_NAME);
+  const missing = [];
+  for (const asset of assets) if (!await cache.match(asset)) missing.push(asset);
+  if (missing.length) await cache.addAll(missing);
+  await cache.put(ROOT,response);
+}
+
+self.addEventListener("install", event => {
+  event.waitUntil((async()=>{
+    const cache = await caches.open(CACHE_NAME);
+    await cache.addAll([ROOT+"manifest.webmanifest",ROOT+"pwa-icon.svg"]);
+    await saveShell(await fetch(ROOT,{cache:"no-cache"}));
+    await self.skipWaiting();
+  })());
 });
 
-self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
-      .then(() => self.clients.claim()),
-  );
+self.addEventListener("activate", event => {
+  event.waitUntil((async()=>{
+    await caches.delete("homework-web-shell-v1");
+    await self.clients.claim();
+  })());
 });
 
-self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
+self.addEventListener("fetch", event => {
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin || !url.pathname.startsWith("/homework-web/")) return;
-  event.respondWith(
-    fetch(event.request)
-      .then((response) => {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-        return response;
-      })
-      .catch(() => caches.match(event.request).then((cached) => cached || caches.match("/homework-web/"))),
-  );
+  if (event.request.method!=="GET" || url.origin!==self.location.origin || !url.pathname.startsWith(ROOT)) return;
+  const navigation = event.request.mode==="navigate";
+  const network = fetch(event.request);
+  if (navigation) event.waitUntil(network.then(r=>saveShell(r.clone())).catch(()=>{}));
+  event.respondWith(network.catch(async()=>{
+    const cache = await caches.open(CACHE_NAME);
+    return await cache.match(navigation ? ROOT : event.request, {ignoreVary:true}) || Response.error();
+  }));
 });

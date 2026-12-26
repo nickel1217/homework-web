@@ -54,11 +54,12 @@ function positive(value?: number): value is number {
   return value !== undefined && Number.isFinite(value) && value > 0;
 }
 
-export function historicalMinutes(draft: Draft, history: Task[]): number | undefined {
+export function historicalMinutes(draft: Draft, history: Task[], minMatches = 0): number | undefined {
   const key = titleKey(draft);
   const records = history.filter((task) => task.category === draft.category && task.status === "completed"
     && isMeasuredTask(task) && positive(task.actualMinutes));
   const matches = records.filter((task) => similar(key, titleKey(task)));
+  if (matches.length < minMatches) return undefined;
   // A single unrelated assignment is not a reliable baseline for a whole subject.
   if (!matches.length && records.length < 3) return undefined;
   const completedAt = (task: Task) => Date.parse(task.endTime || task.startDate || task.createdAt) || 0;
