@@ -62,7 +62,8 @@ import { Welcome } from "./Welcome";
 import { parseBackup } from "./backup";
 import { elapsedSeconds, formatClock, getTaskDueDate, getTaskElapsedMinutes, toEditableTaskPatch } from "./taskLogic";
 import "./workspace.css";
-import { DEFAULT_OCR_PROXY_URL, testBaiduOcrConfig, type OcrDraftTask } from "./ocr";
+import { loadOcrPreferences, type OcrDraftTask } from "./ocr";
+import { OcrSettings } from "./OcrSettings";
 import { HomeworkImport } from "./HomeworkImport";
 import { ChildHome, StudyDialog, TotalHistory } from "./Study";
 import { useStudyController } from "./useStudyController";
@@ -161,7 +162,6 @@ const fallbackSubjects: Subject[] = [
 const today = () => toLocalDateInputValue(new Date());
 const nowIso = () => new Date().toISOString();
 const familyCodeKey = "homework-web-family-code";
-const ocrSettingsKey = "homework-web-local-ocr";
 const userRoleKey = "homework-web-user-role";
 const themeKey = "homework-web-theme";
 
@@ -249,7 +249,7 @@ function App() {
   const [editingRewardId, setEditingRewardId] = useState<string | null>(null);
   const [statsDate, setStatsDate] = useState(today());
   const [statsRange, setStatsRange] = useState<"day" | "week" | "month">("week");
-  const [ocrWarning, setOcrWarning] = useState("");
+  const [ocrConfig, setOcrConfig] = useState(() => loadOcrPreferences(familyCode));
   const [taskToDelete, setTaskToDelete] = useState<Task | null>(null);
   const [repeatTaskAction, setRepeatTaskAction] = useState<RepeatTaskAction | null>(null);
   const [editingRepeatSeriesFrom, setEditingRepeatSeriesFrom] = useState<string | null>(null);
@@ -260,7 +260,6 @@ function App() {
     childName: "小朋友",
     parentPassword: "admin",
     badgeStartDate: today(),
-    baiduOcr: loadLocalOcrSettings(),
   });
   const [cloudStatus, setCloudStatus] = useState("正在同步…");
   const [isCloudBusy, setIsCloudBusy] = useState(false);
@@ -428,10 +427,7 @@ function App() {
 
   useEffect(() => {
     if (state.settings) {
-      setSettingsDraft({
-        ...state.settings,
-        baiduOcr: loadLocalOcrSettings(),
-      });
+      setSettingsDraft(state.settings);
     }
   }, [state.settings?.id, state.settings?.childName, state.settings?.parentPassword, state.settings?.badgeStartDate]);
 
@@ -912,37 +908,14 @@ function App() {
     const parentPassword = settingsDraft.parentPassword?.trim();
     if (!parentPassword) return setNotice("家长密码不能为空。");
     if (!settingsDraft.childName.trim()) return setNotice("请填写孩子的称呼。");
-    const nextSettings = { ...settingsDraft, parentPassword, childName: settingsDraft.childName.trim(), baiduOcr: normalizeOcrSettings(settingsDraft.baiduOcr) };
+    const nextSettings = { ...settingsDraft, parentPassword, childName: settingsDraft.childName.trim() };
     try {
       await updateCloudSettings(familyCode, nextSettings);
-      localStorage.setItem(ocrSettingsKey, JSON.stringify(nextSettings.baiduOcr));
       setSettingsDraft(nextSettings);
       setNotice("设置已保存");
       await load();
     } catch {
       setNotice("设置保存失败，请检查网络后再试。");
-    }
-  };
-
-  const testOcrSettings = async () => {
-    const config = normalizeOcrSettings(settingsDraft.baiduOcr ?? loadLocalOcrSettings());
-    if (!config) return;
-    setOcrWarning("正在测试百度云 OCR 配置...");
-    try {
-      const result = await testBaiduOcrConfig(
-        config.mode === "local"
-          ? { mode: "local", apiKey: config.apiKey ?? "", secretKey: config.secretKey ?? "" }
-          : { mode: "proxy", proxyUrl: config.proxyUrl ?? DEFAULT_OCR_PROXY_URL },
-      );
-      setOcrWarning(result);
-    } catch (error) {
-      setOcrWarning(
-        error instanceof TypeError
-          ? "浏览器直连百度 OCR 被拦截或网络不可达。若保存的密钥正确，可能需要使用代理接口模式。"
-          : error instanceof Error
-            ? error.message
-            : "OCR 配置测试失败",
-      );
     }
   };
 
@@ -1047,7 +1020,7 @@ function App() {
           )}
           {importDate ? (
             <HomeworkImport date={importDate} subjects={subjects} history={state.tasks.filter(t => !isTotalSession(t))}
-              config={settingsDraft.baiduOcr} onSave={saveImports} onClose={() => setImportDate(null)} />
+              config={ocrConfig} onSave={saveImports} onClose={() => setImportDate(null)} />
           ) : <>
           {activeTab === "dashboard" && userRole === "student" && (
             <ChildHome goal={<BadgeGoal wall={wall} student onVisit={() => visitBadges()} />} study={study} tasks={todayTasks} pending={outstanding} history={state.tasks} subjects={subjects}
@@ -1761,27 +1734,8 @@ function App() {
                   </label>
                 </div>
               </Panel>
-              <Panel title="百度云 OCR">
-                <div className="space-y-4">
-                  <p className="rounded-2xl bg-yellow-50 p-4 text-yellow-900">
-                    GitHub Pages 浏览器直连百度云会被 CORS 拦截。当前使用 Supabase 云端代理识别，百度密钥保存在 Supabase secrets。
-                  </p>
-                  <input
-                    className="input w-full"
-                    placeholder={DEFAULT_OCR_PROXY_URL}
-                    value={normalizeOcrSettings(settingsDraft.baiduOcr)?.proxyUrl ?? DEFAULT_OCR_PROXY_URL}
-                    onChange={(event) => setSettingsDraft({ ...settingsDraft, baiduOcr: { mode: "proxy", proxyUrl: event.target.value || DEFAULT_OCR_PROXY_URL } })}
-                  />
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button className="primary-button" onClick={saveSettings}>
-                      <Save size={20} /> 保存 OCR 配置
-                    </button>
-                    <button className="secondary-button" onClick={testOcrSettings}>
-                      测试 OCR 配置
-                    </button>
-                  </div>
-                  {ocrWarning && <p className="rounded-2xl theme-secondary-surface p-4">{ocrWarning}</p>}
-                </div>
+              <Panel title="拍照识别">
+                <OcrSettings familyCode={familyCode} current={ocrConfig} onSave={setOcrConfig} />
               </Panel>
             </div>
           )}
@@ -2458,23 +2412,6 @@ function getSubjectColor(subjects: Subject[], name: string) {
 
 function normalizeTheme(value: string | null): ThemeId {
   return themeOptions.some((theme) => theme.id === value) ? value as ThemeId : "cloud";
-}
-
-function normalizeOcrSettings(config: AppSettings["baiduOcr"]): AppSettings["baiduOcr"] {
-  if (!config || config.mode === "local") {
-    return { mode: "proxy", proxyUrl: DEFAULT_OCR_PROXY_URL };
-  }
-  return { mode: "proxy", proxyUrl: config.proxyUrl || DEFAULT_OCR_PROXY_URL };
-}
-
-function loadLocalOcrSettings(): AppSettings["baiduOcr"] {
-  try {
-    const raw = localStorage.getItem(ocrSettingsKey);
-    if (!raw) return { mode: "proxy", proxyUrl: DEFAULT_OCR_PROXY_URL };
-    return normalizeOcrSettings(JSON.parse(raw) as AppSettings["baiduOcr"]);
-  } catch {
-    return { mode: "proxy", proxyUrl: DEFAULT_OCR_PROXY_URL };
-  }
 }
 
 export default App;

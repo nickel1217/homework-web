@@ -7,6 +7,7 @@ export type OcrDraftTask = {
   description?: string;
   plannedMinutes?: number;
   rewardPoints?: number;
+  review?: string;
 };
 
 export type BaiduOcrConfig =
@@ -14,6 +15,183 @@ export type BaiduOcrConfig =
   | { mode: "local"; apiKey: string; secretKey: string };
 
 export const DEFAULT_OCR_PROXY_URL = "https://ufxmtxyziymozszkoajw.supabase.co/functions/v1/baidu-ocr";
+
+export type OcrMode = "deepseek" | "baidu" | "dual";
+export type OcrPreferences = { mode: OcrMode; accessCode: string; proxyUrl: string };
+export const ocrLabels: Record<OcrMode, string> = { deepseek: "DeepSeek", baidu: "百度", dual: "双引擎" };
+export const AI_OCR_URL = "https://ufxmtxyziymozszkoajw.supabase.co/functions/v1/homework-ocr";
+
+export class OcrError extends Error {}
+
+const oldStorageKey = "homework-web-local-ocr";
+const settingsKey = (family: string) => oldStorageKey + ":" + family;
+
+export function loadOcrPreferences(family: string): OcrPreferences {
+  const defaults: OcrPreferences = { mode: "deepseek", accessCode: "", proxyUrl: DEFAULT_OCR_PROXY_URL };
+  try {
+    const saved = localStorage.getItem(settingsKey(family));
+    const data = JSON.parse(saved ?? localStorage.getItem(oldStorageKey) ?? "{}");
+    return {
+      mode: saved && (data.mode === "baidu" || data.mode === "dual") ? data.mode : "deepseek",
+      accessCode: saved && typeof data.accessCode === "string" && validAccessCode(data.accessCode) ? data.accessCode : "",
+      proxyUrl: typeof data.proxyUrl === "string" && data.proxyUrl.trim() ? data.proxyUrl.trim() : DEFAULT_OCR_PROXY_URL,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function validAccessCode(code: string) {
+  return /^[!-~]{16,128}$/.test(code) && !/^sk[-_]/i.test(code);
+}
+
+function requireCode(code: string) {
+  if (!validAccessCode(code)) {
+    throw new OcrError("请填写 16–128 位的家庭识别码，不要填写 API Key。");
+  }
+}
+
+function baiduProxy(value: string) {
+  const proxyUrl = value.trim() || DEFAULT_OCR_PROXY_URL;
+  try {
+    const url = new URL(proxyUrl);
+    if (url.protocol === "https:" && !url.username && !url.password) return proxyUrl;
+  } catch { /* Handled below. */ }
+  throw new OcrError("请在家长设置中填写有效的 HTTPS 百度代理地址。");
+}
+
+export function saveOcrPreferences(family: string, draft: OcrPreferences) {
+  const config = { mode: draft.mode, accessCode: draft.accessCode.trim(), proxyUrl: draft.proxyUrl.trim() || DEFAULT_OCR_PROXY_URL };
+  if (config.accessCode || config.mode !== "baidu") requireCode(config.accessCode);
+  if (config.mode === "baidu") baiduProxy(config.proxyUrl);
+  try {
+    localStorage.setItem(settingsKey(family), JSON.stringify(config));
+  } catch {
+    throw new OcrError("浏览器无法保存本机设置，请检查存储空间或隐私设置。");
+  }
+  return config;
+}
+
+// The original stays on this device for review. Re-encoding removes camera
+// metadata (including location) and keeps large phone photos within the limit.
+async function preparePhoto(file: File, signal?: AbortSignal) {
+  if (!file.size || file.size > 32 * 1024 * 1024) throw new OcrError("请选择 32 MB 以内的作业照片。");
+  if (file.type && !/^image\/(jpe?g|png|gif|webp|heic|heif)$/i.test(file.type)) {
+    throw new OcrError("请使用手机拍照，或选择 JPG、PNG、WebP 图片。");
+  }
+  const url = URL.createObjectURL(file);
+  const photo = new Image();
+  const canvas = document.createElement("canvas");
+  try {
+    photo.src = url;
+    await photo.decode();
+    signal?.throwIfAborted();
+    const scale = Math.min(1, 2560 / Math.max(photo.naturalWidth, photo.naturalHeight));
+    canvas.width = Math.max(1, Math.round(photo.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(photo.naturalHeight * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error();
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(photo, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.92, 0.78]) {
+      const jpeg = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", quality));
+      signal?.throwIfAborted();
+      if (jpeg && jpeg.size < 3 * 1024 * 1024) return new File([jpeg], "homework.jpg", { type: "image/jpeg" });
+    }
+  } catch {
+    signal?.throwIfAborted();
+    throw new OcrError("无法读取这张照片，请重拍或改用 JPG、PNG 截图。");
+  } finally {
+    URL.revokeObjectURL(url);
+    canvas.width = canvas.height = 0;
+  }
+  throw new OcrError("照片太大，请裁剪到只含作业的部分。");
+}
+
+const errors: Record<string, string> = {
+  not_configured: "请家长在 Supabase 设置独立的 OCR_ACCESS_CODE（16–128 位，不以 sk- 或 sk_ 开头）。",
+  unauthorized: "家庭识别码不匹配，请家长检查本机设置。",
+  deepseek_not_configured: "请家长在 Supabase 中设置 DEEPSEEK_API_KEY。",
+  baidu_not_configured: "双引擎需要在 Supabase 配好百度的两项密钥。",
+  unsupported_image: "图片格式不支持，请改用 JPG 或 PNG。",
+  image_too_large: "图片太大了，请裁剪作业区域再试。",
+  baidu_failed: "百度未能完成识别，可切换到 DeepSeek 后重试。",
+  deepseek_failed: "DeepSeek 请求失败，请稍后重试或检查 API Key 和余额。",
+  timeout: "识别超时，请裁剪照片后重试。",
+  invalid_result: "没有读到完整的作业清单，请拍清楚一些再试。",
+  forbidden: "此网站没有调用识别服务的权限。",
+};
+
+// Never send the access code to a user-provided Baidu proxy, even on redirects.
+async function requestAI(mode: Exclude<OcrMode, "baidu">, code: string, image?: File, signal?: AbortSignal) {
+  requireCode(code);
+  const body = new FormData();
+  body.set("mode", mode);
+  if (image) body.set("image", image);
+  else body.set("check", "1");
+  const response = await fetch(AI_OCR_URL, {
+    method: "POST", redirect: "error", credentials: "omit", headers: { "X-OCR-Code": code }, body, signal,
+  });
+  if (response.status === 404) throw new OcrError("尚未部署 homework-ocr 云函数，请家长查看设置。");
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data?.error) {
+    if (typeof data?.code === "string" && Object.hasOwn(errors, data.code)) throw new OcrError(errors[data.code]);
+    if (response.status === 401) throw new OcrError("请检查家庭识别码和 homework-ocr 的 JWT 设置。");
+    throw new OcrError("识别服务暂时不可用，请稍后再试。");
+  }
+  if (data?.mode !== mode) throw new OcrError(errors.invalid_result);
+  return data;
+}
+
+export async function checkOcr(config: OcrPreferences, signal: AbortSignal) {
+  if (config.mode === "baidu") {
+    const response = await fetch(baiduProxy(config.proxyUrl), { method: "OPTIONS", signal });
+    if (!response.ok) throw new OcrError("百度识别代理暂时不可用。");
+    return "百度代理可访问。此检查不上传照片，也不验证百度密钥。";
+  }
+  const result = await requestAI(config.mode, config.accessCode.trim(), undefined, signal);
+  if (result.ready !== true) throw new OcrError("识别服务尚未就绪。");
+  return ocrLabels[config.mode] + " 的识别码已通过，云端已设置密钥。未调用付费接口，请拍一张作业试试。";
+}
+
+type OcrResult = { tasks: OcrDraftTask[]; referenceText?: string };
+
+export async function recognizeHomework(
+  file: File, mode: OcrMode, config: OcrPreferences, subjectNames: string[], signal?: AbortSignal,
+): Promise<OcrResult> {
+  if (mode !== "baidu") requireCode(config.accessCode);
+  const image = await preparePhoto(file, signal);
+  signal?.throwIfAborted();
+  if (mode === "baidu") {
+    const proxyUrl = baiduProxy(config.proxyUrl);
+    const tasks = await recognizeHomeworkWithBaidu(image, { mode: "proxy", proxyUrl }, subjectNames, signal);
+    return { tasks };
+  }
+  const result = await requestAI(mode, config.accessCode, image, signal);
+  const referenceText = mode === "dual" ? result.referenceText : undefined;
+  if (!Array.isArray(result.tasks) || result.tasks.length > 40 ||
+      (mode === "dual" && (typeof referenceText !== "string" || !referenceText.trim() || referenceText.length > 6000))) {
+    throw new OcrError(errors.invalid_result);
+  }
+  const tasks = result.tasks.map((item: Partial<OcrDraftTask>): OcrDraftTask => {
+    if (typeof item?.title !== "string" || !item.title.trim() || item.title.length > 240 ||
+        typeof item.category !== "string" || !item.category.trim() || item.category.length > 24 ||
+        (item.review !== undefined && (typeof item.review !== "string" || item.review.length > 120))) {
+      throw new OcrError(errors.invalid_result);
+    }
+    const title = item.title.trim();
+    const category = item.category.trim();
+    const suggested = item.plannedMinutes;
+    return {
+      title, category: Object.hasOwn(aliases, category) ? aliases[category] : category, assignmentType: "课堂作业",
+      plannedMinutes: explicitMinutes(title) ?? (suggested && Number.isInteger(suggested) && suggested > 0 && suggested <= 1440
+        ? suggested : inferMinutes(title)),
+      review: item.review?.trim() || (/[?？]/.test(title) ? "有些字没看清，请对照照片核对。" : undefined),
+    };
+  });
+  return { tasks, referenceText };
+}
 
 type BaiduTokenResponse = {
   access_token?: string;
@@ -57,16 +235,6 @@ export async function recognizeHomeworkWithBaidu(
   }
 
   return parseHomeworkText((data.words_result ?? []).map((item) => item.words).join("\n"), subjectNames);
-}
-
-export async function testBaiduOcrConfig(config: BaiduOcrConfig) {
-  if (config.mode === "proxy") {
-    const response = await fetch(config.proxyUrl, { method: "OPTIONS" });
-    if (!response.ok && response.status !== 405) throw new Error("OCR 代理接口无法访问");
-    return "OCR 代理接口可访问，浏览器不会再直连百度云。";
-  }
-  await getAccessToken(config.apiKey, config.secretKey);
-  return "百度云 OCR 鉴权成功";
 }
 
 const aliases: Record<string, string> = { 语: "语文", 数: "数学", 英: "英语" };

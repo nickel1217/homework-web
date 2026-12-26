@@ -1,20 +1,42 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Check, Clock3, ImagePlus, ListChecks, Plus, ScanText, Trash2 } from "lucide-react";
+import { Camera, Check, Clock3, ImagePlus, ListChecks, Loader2, Plus, ScanText, Trash2 } from "lucide-react";
 import { explicitMinutes, historicalMinutes, predictMinutes } from "./estimate";
-import { DEFAULT_OCR_PROXY_URL, parseHomeworkText, recognizeHomeworkWithBaidu, type OcrDraftTask } from "./ocr";
-import type { AppSettings, Subject, Task } from "./types";
+import {
+  DEFAULT_OCR_PROXY_URL, OcrError, ocrLabels, parseHomeworkText, recognizeHomework,
+  type OcrDraftTask, type OcrMode, type OcrPreferences,
+} from "./ocr";
+import type { Subject, Task } from "./types";
 import "./homeworkImport.css";
 
 type ImportProps = {
   date: string;
   subjects: Subject[];
   history: Task[];
-  config: AppSettings["baiduOcr"];
+  config: OcrPreferences;
   onSave: (drafts: Array<OcrDraftTask & { id: string }>) => Promise<void>;
   onClose: () => void;
 };
 
-type Row = { id: string; draft: OcrDraftTask; minutes?: string };
+type Photo = { image: File; mode: OcrMode; referenceText?: string };
+type Row = { id: string; draft: OcrDraftTask; minutes?: string; photo?: Photo };
+
+function PhotoReference({ photo }: { photo: Photo }) {
+  const [open, setOpen] = useState(false);
+  const preview = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    if (!open || !preview.current) return;
+    const source = URL.createObjectURL(photo.image);
+    preview.current.src = source;
+    return () => URL.revokeObjectURL(source);
+  }, [open, photo.image]);
+  return (
+    <details className="import-reference" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>查看原图{photo.referenceText && "和百度原文"} · {ocrLabels[photo.mode]}</summary>
+      {open && <img ref={preview} alt="本次识别的作业原图" />}
+      {photo.referenceText && <p><strong>百度识别原文</strong>{"\n"}{photo.referenceText}</p>}
+    </details>
+  );
+}
 
 function keyFor(draft: OcrDraftTask) {
   return [draft.category, draft.title].map((part) =>
@@ -34,6 +56,7 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
   const camera = useRef<HTMLInputElement>(null);
   const album = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
+  const [mode, setMode] = useState<OcrMode>(config.mode);
   const [text, setText] = useState("");
   const [rows, setRows] = useState<Row[]>([]);
   const [reading, setReading] = useState(false);
@@ -42,6 +65,7 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
   const [error, setError] = useState("");
   const [saveError, setSaveError] = useState("");
   const [allowDuplicates, setAllowDuplicates] = useState(false);
+  const [reviewed, setReviewed] = useState(false);
   const names = subjects.map((subject) => subject.name);
 
   useEffect(() => () => {
@@ -52,7 +76,7 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
   const preview = useMemo(() => {
     const existing = new Set(history.filter((task) => isPlannedOn(task, date)).map(keyFor));
     const seen = new Set<string>();
-    return rows.map(({ id, draft, minutes }) => {
+    return rows.map(({ id, draft, minutes, photo }, index) => {
       const key = keyFor(draft);
       const warning = !draft.title.trim() ? "" : existing.has(key) ? "当天已有这项作业" : seen.has(key) ? "与上面的作业重复" : "";
       seen.add(key);
@@ -63,20 +87,25 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
       const planned = Number(value);
       const valid = Number.isInteger(planned) && planned >= 1 && planned <= 1440;
       const source = explicit ? "原文" : historical ? "历史预测" : "建议";
-      return { id, draft, warning, value, valid, planned, estimate, source };
+      const reference = photo !== rows[index - 1]?.photo ? photo : undefined;
+      return { id, draft, warning, value, valid, planned, estimate, source, reference };
     });
   }, [rows, history, date]);
   const total = preview.reduce((sum, row) => sum + (row.valid ? row.planned : 0), 0);
   const duplicates = preview.filter((row) => row.warning).length;
+  const flagged = preview.filter((row) => row.draft.review).length;
   const incomplete = preview.some((row) => !row.draft.title.trim() || !row.valid);
   const busy = reading || saving;
-  const canSave = preview.length > 0 && !busy && !text.trim() && !incomplete && (!duplicates || allowDuplicates);
+  const needsCode = mode !== "baidu" && !config.accessCode.trim();
+  const canSave = preview.length > 0 && !busy && !text.trim() && !incomplete
+    && (!duplicates || allowDuplicates) && (!flagged || reviewed);
 
-  function append(drafts: OcrDraftTask[]) {
+  function append(drafts: OcrDraftTask[], photo?: Photo) {
     // A retry must use the same row IDs even if a successful response was lost.
-    const extra = drafts.map((draft) => ({ id: crypto.randomUUID(), draft }));
+    const extra = drafts.map((draft) => ({ id: crypto.randomUUID(), draft, photo }));
     setRows((items) => [...items, ...extra]);
     setAllowDuplicates(false);
+    if (drafts.some(draft => draft.review)) setReviewed(false);
     setSaveError("");
     setError("");
     setStatus(`新增 ${extra.length} 项草稿，请在下方核对。`);
@@ -84,6 +113,7 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
 
   function edit(id: string, changes: Partial<OcrDraftTask>) {
     setRows((items) => items.map((row) => row.id === id ? { ...row, draft: { ...row.draft, ...changes } } : row));
+    if (rows.find(row => row.id === id)?.draft.review) setReviewed(false);
     setAllowDuplicates(false);
   }
 
@@ -105,9 +135,26 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
     setText("");
   }
 
+  function selectMode(next: OcrMode) {
+    setMode(next);
+    setStatus("");
+    setError("");
+  }
+
+  function stopReading() {
+    request.current?.abort();
+    request.current = null;
+    setReading(false);
+    setStatus("已停止等待，已有草稿会保留。");
+  }
+
   async function readImage(image?: File) {
     if (!image || busy || request.current) return;
     setStatus("");
+    if (needsCode) {
+      setError("这张图还没发送。请先设置家庭识别码或选择百度，再粘贴截图。");
+      return;
+    }
     if (image.type && !image.type.startsWith("image/")) {
       setError("请选择一张作业照片。");
       return;
@@ -116,16 +163,16 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
     setReading(true);
     const controller = new AbortController();
     request.current = controller;
-    const timer = window.setTimeout(() => controller.abort(), 45000);
+    const timer = window.setTimeout(() => controller.abort(), 55000);
     try {
-      const proxyUrl = (config?.mode === "proxy" && config.proxyUrl?.trim()) || DEFAULT_OCR_PROXY_URL;
-      const drafts = await recognizeHomeworkWithBaidu(image, { mode: "proxy", proxyUrl }, names, controller.signal);
+      const { tasks, referenceText } = await recognizeHomework(image, mode, config, names, controller.signal);
       if (request.current !== controller) return;
-      if (!drafts.length) setError("没看清作业，请靠近一些重新拍照，或粘贴文字。");
-      else append(drafts);
-    } catch {
+      if (!tasks.length) setError("没看清作业，请靠近一些重新拍照，或粘贴文字。");
+      else append(tasks, { image, mode, referenceText });
+    } catch (reason) {
       if (request.current === controller) {
-        setError(controller.signal.aborted ? "识别超时，请重试或直接粘贴文字。" : "照片识别失败，请检查网络后重试，也可以粘贴文字。");
+        setError(controller.signal.aborted ? "识别超时，请重试或直接粘贴文字。"
+          : reason instanceof OcrError ? reason.message : "照片识别失败，请检查网络后重试，也可以粘贴文字。");
       }
     } finally {
       window.clearTimeout(timer);
@@ -147,7 +194,7 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
     setSaving(true);
     setSaveError("");
     try {
-      await onSave(preview.map(({ id, draft, planned }) => ({
+      await onSave(preview.map(({ id, draft: { review: _review, ...draft }, planned }) => ({
         ...draft, id, title: draft.title.trim(), plannedMinutes: planned,
       })));
     } catch {
@@ -165,35 +212,64 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
           <time dateTime={date}>{date}</time>
           <button disabled={saving} onClick={onClose}>取消</button>
         </header>
+        <div className="import-mode">
+          <div className="import-switch" role="group" aria-label="本次照片识别方式">
+            {(["deepseek", "baidu", "dual"] as const).map(option => (
+              <button key={option} disabled={busy} aria-pressed={mode === option} onClick={() => selectMode(option)}>
+                {mode === option && <Check size={17} />}{ocrLabels[option]}
+              </button>
+            ))}
+          </div>
+          <p>
+            {mode === "dual" ? "照片和截图会发给百度和 DeepSeek，交叉核对。"
+              : mode === "baidu" && config.proxyUrl && config.proxyUrl !== DEFAULT_OCR_PROXY_URL
+                ? "照片和截图会发给家长设置的百度代理。"
+                : `照片和截图会发给 ${ocrLabels[mode]}。`}
+            请裁掉姓名和班级。历史用时不发给识别服务。
+          </p>
+        </div>
+        {needsCode && (
+          <div className="import-warning import-setup">
+            <span>请家长在「设置 → 拍照识别」填写家庭识别码。也可以先用百度，或粘贴文字。</span>
+            <button disabled={busy} onClick={() => selectMode("baidu")}>改用百度</button>
+          </div>
+        )}
         <div className="import-sources">
           <div className="import-photos">
             <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={chooseImage} />
             <input ref={album} type="file" accept="image/*" hidden onChange={chooseImage} />
-            <button className="primary-button" disabled={busy} onClick={() => camera.current?.click()}>
+            <button className="primary-button" disabled={busy || needsCode} onClick={() => camera.current?.click()}>
               <Camera size={23} /> 拍照识别
             </button>
-            <button className="secondary-button" disabled={busy} onClick={() => album.current?.click()}>
+            <button className="secondary-button" disabled={busy || needsCode} onClick={() => album.current?.click()}>
               <ImagePlus size={22} /> 从相册选择
             </button>
-            <p>照片会发给百度识别，请只拍作业内容。</p>
           </div>
           <div className="import-text">
             <textarea className="input" aria-label="粘贴作业文字或截图" rows={3}
-              placeholder={"在这里粘贴文字或截图，例如：\n语文：背诵古诗；阅读 20 分钟\n数学：完成练习册第 8 页"}
+              placeholder={"粘贴文字或截图，例如：\n语文：背诵古诗；阅读 20 分钟\n数学：完成练习册第 8 页"}
               value={text} disabled={saving} onChange={(event) => setText(event.target.value)}
               onPaste={(event) => {
+                // Some apps put an image copy on the clipboard alongside plain text.
+                if (event.clipboardData.getData("text/plain").trim()) return;
                 const file = Array.from(event.clipboardData.files).find((item) => item.type.startsWith("image/"));
                 if (file) {
                   event.preventDefault();
                   void readImage(file);
                 }
               }} />
-            <button className="secondary-button" disabled={busy || !text.trim()} onClick={splitText}>
-              <ScanText size={20} /> 拆分文字
-            </button>
+            <div className="import-text-action">
+              <span>纯文字在本机拆分</span>
+              <button className="secondary-button" disabled={busy || !text.trim()} onClick={splitText}>
+                <ScanText size={20} /> 拆分文字
+              </button>
+            </div>
           </div>
         </div>
-        <div role="status" className="import-message">{reading ? "正在识别照片，请稍等…" : status}</div>
+        <div className="import-message">
+          <span role="status">{reading ? <><Loader2 size={19} className="animate-spin" />{ocrLabels[mode]} 正在识别…</> : status}</span>
+          {reading && <button onClick={stopReading}>停止识别</button>}
+        </div>
         {error && <p className="import-warning" role="alert">{error}</p>}
       </div>
 
@@ -206,8 +282,9 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
         </header>
         {!rows.length && <p className="import-empty">识别后可以逐项修改，确认后才会加入计划。</p>}
         <fieldset disabled={saving}>
-          {preview.map(({ id, draft, warning, value, valid, estimate, source }, index) => (
+          {preview.map(({ id, draft, warning, value, valid, estimate, source, reference }, index) => (
             <div key={id} className="import-row">
+              {reference && <PhotoReference photo={reference} />}
               <div className="import-fields">
                 <span className="import-index">{index + 1}</span>
                 <input className="input import-name" aria-label={`第 ${index + 1} 项作业名称`} placeholder="填写作业名称"
@@ -227,6 +304,7 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
                     aria-label={`第 ${index + 1} 项预计分钟数`} value={value}
                     onChange={(event) => {
                       const minutes = event.target.value;
+                      if (draft.review) setReviewed(false);
                       setRows((items) => items.map((row) => row.id === id ? { ...row, minutes } : row));
                     }} />
                   分钟
@@ -235,6 +313,14 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
                   <Trash2 size={19} />
                 </button>
               </div>
+              {draft.review && (
+                <div className="import-review">
+                  <p><strong>请核对：</strong>{draft.review}</p>
+                  <input className="input" aria-label={`第 ${index + 1} 项作业备注`}
+                    placeholder="补充作业备注（选填）" value={draft.description ?? ""}
+                    onChange={event => edit(id, { description: event.target.value })} />
+                </div>
+              )}
               <div className="import-hints">
                 {warning && <strong>{warning}</strong>}
                 {!valid && <strong>请填 1 至 1440 的整数</strong>}
@@ -243,6 +329,12 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
             </div>
           ))}
         </fieldset>
+        {flagged > 0 && (
+          <label className="import-warning">
+            <input type="checkbox" disabled={busy} checked={reviewed} onChange={event => setReviewed(event.target.checked)} />
+            已核对 {flagged} 项提醒，确认作业内容正确
+          </label>
+        )}
         {duplicates > 0 && (
           <label className="import-warning">
             <input type="checkbox" disabled={saving} checked={allowDuplicates} onChange={(event) => setAllowDuplicates(event.target.checked)} />
