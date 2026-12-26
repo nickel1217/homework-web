@@ -3,7 +3,7 @@
   background: white;
   border: none;
   border-radius: 24px;
-  width: min(43rem, 95vw);
+  width: min(46rem, 95vw);
   max-width: 95vw;
   max-height: 94dvh;
   margin: auto;
@@ -19,7 +19,7 @@ body:has(.badge-editor[open]) { overflow: hidden; }
   max-height: 94vh;
   max-height: 94dvh;
 }
-.badge-editor :where(header, footer, footer > div, .be-disclose, .be-templates button, .be-rewards), .badge-editor .be-number {
+.badge-editor :where(header, footer, footer > div, .be-templates button, .be-rewards), .badge-editor .be-number {
   display: flex;
   gap: .65rem;
   align-items: center;
@@ -29,15 +29,21 @@ body:has(.badge-editor[open]) { overflow: hidden; }
 .badge-editor h2 { font-weight: 900; font-size: 1.3rem; }
 .be-close { display: grid; place-items: center; width: 42px; height: 42px; background: #f1f5f9; border-radius: 50%; }
 .be-body { overflow: auto; overscroll-behavior: contain; padding: .9rem 1.4rem 1.2rem; display: grid; gap: .9rem; min-width: 0; min-height: 0; grid-template-columns: minmax(0, 1fr); }
-.be-body :is(label, strong, .be-disclose) { color: #334155; font-size: .9rem; font-weight: 800; }
+.be-body :is(label, strong) { color: #334155; font-size: .9rem; font-weight: 800; }
 .be-body label { display: block; min-width: 0; }
 .be-body label > .input { margin-top: .35rem; }
 .be-body .input { min-width: 0; width: 100%; font-size: 1rem; border-radius: 13px; font-weight: 600; color: #172540; }
 .be-help { margin-top: .4rem; color: #52627a; font-size: .82rem; }
-.be-disclose { min-height: 36px; width: 100%; justify-content: space-between; }
-.be-disclose[aria-expanded=true] svg { transform: rotate(180deg); }
-.be-templates { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: .5rem; margin: .35rem 0; }
-.be-templates button, .be-icons button, .be-symbol, .be-rewards button {
+.be-back, .be-add { display: flex; align-items: center; gap: .25rem; min-height: 42px; color: var(--theme-primary-hover); font-weight: 800; }
+.be-picker { display: grid; grid-template-rows: auto auto minmax(0, 1fr); grid-template-columns: minmax(0,1fr); gap: .7rem; height: min(36rem, 70dvh); max-height: 100%; min-height: 0; padding: .9rem 1.4rem 0; }
+.be-search { position: relative; }
+.be-search svg { position: absolute; left: 1rem; top: 50%; transform: translateY(-50%); color: #64748b; }
+.be-search .input { width: 100%; padding-left: 2.85rem; }
+.be-groups, .be-options { display: grid; grid-template-columns: repeat(8, minmax(0,1fr)); gap: .3rem; }
+.be-options { grid-template-columns: repeat(3, minmax(0,1fr)); margin-top: .4rem; }
+.be-templates { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); grid-auto-rows: max-content; gap: .55rem; align-content: start; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: .15rem .3rem 1rem .15rem; }
+.be-templates > p { grid-column: 1/-1; padding: 1rem; text-align: center; color: #52627a; }
+.be-templates button, .be-icons button, .be-symbol, .be-rewards button, .be-groups button, .be-options button {
   background: #f5f7fb;
   color: #334155;
   border: 2px solid transparent;
@@ -45,35 +51,58 @@ body:has(.badge-editor[open]) { overflow: hidden; }
   font-weight: 750;
   min-height: 46px;
 }
-.badge-editor .be-templates button { gap: .3rem; font-size: .86rem; justify-content: center; padding: .35rem .15rem; }
-.be-body :is(.be-templates button:hover, .be-icons button:hover, .be-symbol:hover, button[aria-pressed=true], .be-symbol[aria-expanded=true]) {
+.be-groups button { font-size: .87rem; min-height: 42px; }
+.badge-editor .be-templates button { gap: .6rem; font-size: .98rem; text-align: left; padding: .55rem; }
+.be-templates button > span { display: grid; min-width: 0; gap: .1rem; }
+.be-templates button small { font-weight: 750; color: var(--theme-ink); }
+.be-templates button span span { font-size: .82rem; color: #52627a; font-weight: 550; }
+.be-templates button:hover, .badge-editor :is(.be-icons button:hover, .be-symbol:hover, button[aria-pressed=true], .be-symbol[aria-expanded=true]) {
   color: var(--theme-ink);
   background: var(--theme-soft);
   border-color: var(--theme-primary);
 }
-.be-more { display: block; margin-left: auto; font-weight: 700; color: var(--theme-primary-hover); font-size: .85rem; min-height: 36px; }
-.be-name { display: grid; grid-template-columns: auto minmax(0,1fr); gap: .85rem; align-items: center; }
+.be-name { display: grid; grid-template-columns: auto minmax(0,1fr) 31%; gap: .85rem; align-items: center; }
+.be-secret { background: var(--theme-soft); color: var(--theme-ink); font-size: .9rem; border-radius: 12px; padding: .6rem 1rem; font-weight: 650; }
 .be-symbol { display: grid; justify-items: center; font-size: .75rem; padding: .15rem .6rem; color: var(--theme-primary-hover); }
 .be-icons { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: .35rem; }
 .be-icons button { display: grid; place-items: center; padding: .25rem; }
 .be-conditions { display: flex; gap: .75rem; }
 .be-conditions label:first-child { flex: 1; }
-.be-conditions label + label { width: 31%; }
+.be-conditions label + label { width: 27%; }
+.be-conditions label:last-child:not(:first-child) { width: 24%; }
 .be-number input { min-width: 0; flex: 1; background: transparent; outline: none; }
 .be-number span { font-size: .9rem; color: #52627a; white-space: nowrap; }
 .be-number:focus-within { border-color: var(--theme-primary); }
+.be-levels > div { display: grid; grid-template-columns: 42px minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) 42px; gap: .5rem; align-items: center; margin-bottom: .35rem; }
+.be-levels > div:first-child { font-weight: 750; color: #52627a; font-size: .85rem; }
+.be-levels > div button { min-height: 42px; color: #64748b; display: grid; place-items: center; border-radius: 50%; }
+.be-levels > div button:not(:disabled):hover { color: #b42318; background: #fef2f2; }
+.be-add { margin: 0 auto; }
 .be-rewards { margin-top: .35rem; flex-wrap: wrap; }
 .be-rewards button { flex: 1 1 auto; font-size: .9rem; padding: .2rem .5rem; }
 .be-rewards .be-number { width: 29%; min-width: 6.5rem; }
 .badge-editor footer { border-top: 1px solid #edf1f7; }
-.badge-editor footer > div { flex-shrink: 0; }
+.badge-editor footer > div, .badge-editor footer > button { flex-shrink: 0; }
 .badge-editor footer p { font-weight: 750; font-size: .88rem; color: var(--theme-ink); overflow-wrap: anywhere; max-height: 5rem; overflow: auto; }
 .badge-editor footer [role="alert"] { color: #b42318; }
+@media (max-width: 680px) {
+  .be-groups { grid-template-columns: repeat(4,minmax(0,1fr)); }
+  .be-picker { padding: .75rem 1rem 0; }
+  .be-conditions { flex-wrap: wrap; }
+  .be-conditions label:first-child:nth-last-child(3) { flex-basis: 100%; }
+  .be-conditions label + label { flex-grow: 1; }
+}
 @media (max-width: 630px) {
   .badge-editor header, .badge-editor footer { padding: .7rem 1rem; }
   .be-body { padding: .6rem 1rem 1rem; }
   .be-body .input { padding-inline: .55rem; }
-  .be-templates { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .be-templates { grid-template-columns: minmax(0,1fr); }
+  .be-name { grid-template-columns: auto minmax(0,1fr); gap: .6rem; }
+  .be-name > label:last-child { grid-column: 1/-1; }
+  .be-levels > div { grid-template-columns: 36px minmax(0,1.6fr) minmax(0,1fr) minmax(0,.9fr) 36px; gap: .25rem; }
+  .be-levels > div:first-child { font-size: .75rem; }
+  .be-levels .input { padding-inline: .25rem; }
+  .be-levels svg { max-width: 100%; }
   .be-icons button { padding: 0; }
   .be-icons svg { max-width: 100%; height: auto; }
   .be-conditions label + label { min-width: 6.8rem; }
@@ -83,9 +112,12 @@ body:has(.badge-editor[open]) { overflow: hidden; }
 }
 @media (max-width: 435px) {
   .be-conditions { flex-direction: column; }
-  .be-conditions label + label { width: 100%; }
+  .be-conditions label + label, .be-conditions label:last-child:not(:first-child) { width: 100%; }
+  .be-groups button { font-size: .78rem; }
 }
 @media (max-height: 510px) {
+  .be-picker { height: auto; overflow-y: auto; grid-template-rows: auto auto auto; overscroll-behavior: contain; }
+  .be-templates { overflow: visible; }
   .badge-editor header, .badge-editor footer { padding-block: .35rem; }
   .badge-editor footer p { max-height: 2.8rem; }
 }

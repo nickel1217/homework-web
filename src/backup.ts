@@ -1,5 +1,5 @@
 import type { BackupData } from "./types";
-import { badgeConditions, validBadgePoints, validBadgeTarget } from "./badgeRules.ts";
+import { badgeCategories, badgeConditions, periodLabels, validBadge, validBadgePoints, validLevels } from "./badgeRules.ts";
 import { isSessionId, isStudyDate as date, isStudyTimestamp as timestamp, isTotalSession, validSegments } from "./studyData.ts";
 
 type Check = (value: unknown) => boolean;
@@ -44,6 +44,10 @@ const rules: Rules = {
   badges: {
     id: required, name: required, description: text, icon: required, unlocked: bool, unlockedAt: optional(timestamp),
     awardingAt: optional(timestamp), rewardPoints: optional(validBadgePoints),
+    category: optional(choice(...badgeCategories)), period: optional(choice(...Object.keys(periodLabels))),
+    levels: optional(validLevels), earlyTime: optional(required), scoreThreshold: optional(count),
+    paused: optional(bool), lastAward: optional(required), pendingKey: optional(required),
+    seriesId: optional(required), level: optional(count), periodStart: optional(date), showcaseAt: optional(timestamp),
     conditionType: choice(...badgeConditions),
     conditionValue: (value) => count(value) && value > 0,
   },
@@ -96,7 +100,7 @@ function readRows<K extends Table>(table: K, rows: unknown): Row<K>[] {
     }
     if (table === "tasks" && row.status === "running" && !row.startTime) throw new Error(`${context}缺少计时开始时间。`);
     if (table === "badges") {
-      if (!validBadgeTarget(row.conditionType, row.conditionValue)) throw new Error(`${context}目标无效。`);
+      if (!validBadge(result as BackupData["badges"][number])) throw new Error(`${context}目标无效。`);
       if (row.awardingAt && (row.unlocked || row.unlockedAt)) throw new Error(`${context}发放状态不一致。`);
     }
     return record;

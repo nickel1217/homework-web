@@ -1,7 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { validateBackup } from "./backup.ts";
 import { decodeStudyData, encodeStudyData } from "./studyData.ts";
-import { decodeBadgeDetails, encodeBadgeDetails, getBadgeRewardPoints, getBadgeStats, validBadgePoints, validBadgeTarget } from "./badgeRules.ts";
+import { allBasicEarned, badgeProgress, isCollectionBadge, decodeBadgeDetails, encodeBadgeDetails, getBadgeRewardPoints, nextKey, seriesAwards, validBadge } from "./badgeRules.ts";
 export { getBadgeRewardPoints, getBadgeStats, type BadgeStats } from "./badgeRules.ts";
 import type { AppSettings, BackupData, Badge, ExamRecord, PointLedger, Reward, Subject, Task } from "./types";
 
@@ -310,15 +310,14 @@ export async function deleteCloudReward(familyCode: string, id: string) {
 }
 
 function checkRule(badge: Badge) {
-  if (!badge.name.trim() || !validBadgeTarget(badge.conditionType, badge.conditionValue)
-      || (badge.rewardPoints !== undefined && !validBadgePoints(badge.rewardPoints))) {
+  if (!badge.name.trim() || !validBadge(badge)) {
     throw new Error("请检查勋章名称、目标和积分。");
   }
 }
 
 export async function upsertCloudBadge(familyCode: string, badge: Badge) {
   checkRule(badge);
-  if (badge.unlocked || badge.unlockedAt || badge.awardingAt) throw new Error("新勋章不能预先解锁。");
+  if (badge.unlocked || badge.unlockedAt || badge.awardingAt || badge.lastAward) throw new Error("新勋章不能预先解锁。");
   await upsertRows("family_badges", [toBadgeRow(familyCode, badge)], true);
 }
 
@@ -331,7 +330,7 @@ function badgeMatch(familyCode: string, badge: Badge) {
 }
 
 export async function updateCloudBadgeIfUnchanged(familyCode: string, original: Badge, next: Badge): Promise<boolean> {
-  if (original.id !== next.id || original.unlocked || original.unlockedAt || original.awardingAt
+  if (original.id !== next.id || original.lastAward || next.lastAward || original.unlocked || original.unlockedAt || original.awardingAt
     || next.unlocked || next.unlockedAt || next.awardingAt) return false;
   checkRule(next);
   const { data, error } = await supabase.from("family_badges")
@@ -351,7 +350,7 @@ export async function deleteCloudBadge(familyCode: string, id: string, original?
     if (!data) return false;
     original = fromBadgeRow(data);
   }
-  if (original.id !== id || original.unlocked || original.unlockedAt || original.awardingAt) return false;
+  if (original.id !== id || original.lastAward || original.unlocked || original.unlockedAt || original.awardingAt) return false;
   const { data, error } = await supabase.from("family_badges").delete()
     .match(badgeMatch(familyCode, original)).is("unlocked_at", null).select("id");
   if (error) throw error;
@@ -452,8 +451,53 @@ async function settleBadge(familyCode: string, badge: Badge): Promise<boolean> {
   return data.length === 1;
 }
 
+// The exact award batch is claimed before any writes. On retry (even after
+// midnight) use that claim, not the new date or a possibly changed score.
+async function settleSeries(familyCode:string, rule:Badge, key:string) {
+  const at = rule.awardingAt ?? new Date().toISOString();
+  const claim = {...rule, awardingAt:at, pendingKey:key};
+  checkRule(claim);
+  if (!await changeSeries(familyCode,rule,claim)) return false;
+  const awards = seriesAwards(rule,key,at);
+  const payments = awards.filter(b=>b.rewardPoints).map(b=>({
+    id:badgeRewardId(familyCode,b.id), family_code:familyCode, type:"earn", points:b.rewardPoints,
+    reason:"解锁成就：" + b.name + (b.periodStart ? " · " + b.periodStart : ""), created_at:at,
+  }));
+  // Insert snapshots first, so even a partial backup knows the payment IDs.
+  await upsertRows("family_badges",awards.map(b=>toBadgeRow(familyCode,b)),true);
+  await upsertRows("family_ledger",payments,true);
+  return changeSeries(familyCode,claim,{...rule,lastAward:key,pendingKey:undefined,awardingAt:undefined});
+}
+
+async function changeSeries(familyCode:string, badge:Badge, next:Badge) {
+  const {data,error} = await supabase.from("family_badges")
+    .update({description:encodeBadgeDetails(next)})
+    .match(badgeMatch(familyCode,badge)).is("unlocked_at",null).select("id");
+  if (error) throw error;
+  return data.length === 1;
+}
+
+export async function pauseCloudBadge(familyCode:string, badge:Badge, paused:boolean) {
+  if ((!badge.levels && !badge.period) || badge.unlocked || badge.awardingAt) return false;
+  return changeSeries(familyCode,badge,{...badge,paused:paused || undefined});
+}
+
+export async function showcaseCloudBadge(familyCode:string, badge:Badge, show:boolean) {
+  if (!badge.unlocked || badge.awardingAt) return false;
+  const {data,error} = await supabase.from("family_badges")
+    .update({description:encodeBadgeDetails({...badge,showcaseAt:show ? new Date().toISOString() : undefined})})
+    .match({family_code:familyCode,id:badge.id,description:encodeBadgeDetails(badge),name:badge.name})
+    .eq("unlocked",true).select("id");
+  if (error) throw error;
+  return data.length === 1;
+}
+
 export async function awardCloudBadge(familyCode: string, badge: Badge): Promise<boolean> {
-  if (badge.conditionType !== "manual" || badge.awardingAt) return false;
+  if (badge.conditionType !== "manual" || badge.awardingAt || badge.unlocked || badge.paused) return false;
+  if (badge.period) {
+    const key = nextKey(badge,getLocalDateText(),0,true);
+    return key ? settleSeries(familyCode,badge,key) : false;
+  }
   return settleBadge(familyCode, badge);
 }
 
@@ -464,14 +508,46 @@ export async function refreshCloudBadges(
   exams: ExamRecord[] = [],
   ledger: PointLedger[] = [],
   startDate?: string,
+  today = getLocalDateText(),
 ): Promise<boolean> {
-  const stats = getBadgeStats(tasks, exams, ledger, startDate);
-  const toUnlock = badges.filter((badge) => !badge.unlocked && !badge.unlockedAt
-    && validBadgeTarget(badge.conditionType, badge.conditionValue)
-    && (badge.awardingAt || (badge.conditionType !== "manual" && stats[badge.conditionType] >= badge.conditionValue)));
-  await Promise.all(toUnlock.map((badge) => settleBadge(familyCode, badge)));
+  const {getValue} = badgeProgress(tasks,exams,ledger,badges,startDate,today);
+  const eligible = badges.filter(b=>!b.unlocked && !b.unlockedAt && !b.paused && validBadge(b));
+  const earned = new Set(badges.filter(b=>b.unlocked).map(b=>b.seriesId ?? b.id));
+  const changes:Promise<boolean>[] = [];
+  const issue = (b:Badge, value:number) => {
+    let request:Promise<boolean> | undefined;
+    if (b.period || b.levels) {
+      const key = nextKey(b,today,value);
+      if (key) request = settleSeries(familyCode,b,key);
+    } else if (b.awardingAt || (b.conditionType !== "manual" && value >= b.conditionValue)) {
+      request = settleBadge(familyCode,b);
+    }
+    if (request) changes.push(request.then(ok=>{
+      if (ok) earned.add(b.id);
+      return ok;
+    }));
+  };
+  // Only confirmed awards count towards a surprise. Complete the base goals
+  // first so the last one can unlock a collection in the same sync.
+  for (const b of eligible) {
+    if (!isCollectionBadge(b)) issue(b,getValue(b));
+  }
+  await Promise.all(changes);
+  const basic = eligible.filter(b=>b.conditionType === "allBasic");
+  if (basic.length) {
+    const complete = allBasicEarned(badges,earned);
+    for (const b of basic) issue(b,complete);
+    await Promise.all(changes);
+  }
+  const collectors = eligible.filter(b=>b.conditionType === "collectedBadges")
+    .sort((a,b)=>a.conditionValue-b.conditionValue);
+  for (const b of collectors) {
+    const before = changes.length;
+    issue(b,earned.size);
+    if (changes.length > before) await changes[before];
+  }
   // Refresh even if another device won a claim or changed the target.
-  return toUnlock.length > 0;
+  return changes.length > 0;
 }
 
 function getLocalDateText(value?: string) {

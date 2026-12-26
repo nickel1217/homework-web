@@ -3,7 +3,7 @@ import test from "node:test";
 import { parseBackup, validateBackup } from "../src/backup.ts";
 import { decodeBadgeDetails, encodeBadgeDetails } from "../src/badgeRules.ts";
 import {
-  awardCloudBadge, deleteCloudBadge, ensureCloudSeedData, fetchCloudData,
+  awardCloudBadge, deleteCloudBadge, pauseCloudBadge, showcaseCloudBadge, ensureCloudSeedData, fetchCloudData,
   getBadgeRewardPoints, getBadgeStats, refreshCloudBadges, restoreCloudBackup,
   updateCloudBadgeIfUnchanged, upsertCloudBadge,
 } from "../src/supabase.ts";
@@ -200,4 +200,105 @@ test("only new families get default learning-day goals", async t => {
   assert.equal(db.family_badges.length, 0);
   assert.equal(await ensureCloudSeedData("demo", { ...data, settings: [] }), true);
   assert.ok(db.family_badges.some(row => row.condition_type === "activeDays"));
+});
+
+const journey = {
+  ...badge, conditionType:"activeDays", category:"学习习惯", rewardPoints:5,
+  levels:[{name:"萌芽", target:1, points:5}, {name:"青铜", target:2, points:10}, {name:"白银", target:3, points:0}],
+};
+const daily = {...badge, period:"daily", conditionType:"studyMinutes", rewardPoints:7};
+const run = (badges, days = [day], date = day) =>
+  refreshCloudBadges("demo",days.map(d=>session(d)),badges,[],[],undefined,date);
+const load = async () => {
+  const data = parseBackup(JSON.stringify(await fetchCloudData("demo")));
+  return {...data, rule:data.badges.find(b=>!b.seriesId), awards:data.badges.filter(b=>b.seriesId)};
+};
+
+test("simultaneous devices crossing two levels issue two awards, a final honor and no duplicate ledger",async t=>{
+  mockFamily(t);
+  await upsertCloudBadge("demo",journey);
+  const days = ["2026-02-28",day];
+  await Promise.all([run([journey],days),run([journey],days)]);
+  const first = await load();
+  assert.equal(first.rule.lastAward,"2");
+  assert.equal(first.awards.length,2);
+  assert.deepEqual(first.ledger.map(r=>r.points),[5,10]);
+  assert.equal(await deleteCloudBadge("demo",badge.id,first.rule),false);
+  assert.equal(await updateCloudBadgeIfUnchanged("demo",first.rule,badge),false);
+  assert.equal(await pauseCloudBadge("demo",first.rule,true),true);
+  days.unshift("2026-02-27");
+  await run([first.rule],days);
+  const paused = await load();
+  assert.equal(paused.rule.paused,true);
+  assert.equal(await run(paused.badges,days),false);
+  assert.equal(await pauseCloudBadge("demo",paused.rule,false),true);
+  await run((await load()).badges,days);
+  const final = await load();
+  assert.equal(final.awards.length,3);
+  assert.equal(final.awards[2].rewardPoints,0);
+  assert.equal(final.ledger.length,2);
+  assert.equal(await run(final.badges,days),false);
+  assert.equal(await showcaseCloudBadge("demo",final.rule,true),false);
+  assert.equal(await showcaseCloudBadge("demo",final.awards[0],true),true);
+  const shown = await load();
+  assert.ok(shown.awards[0].showcaseAt);
+  assert.equal(await showcaseCloudBadge("demo",shown.awards[0],false),true);
+  assert.equal((await load()).awards[0].showcaseAt,undefined);
+});
+
+test("daily reward survives interrupted settlement, a transfer and midnight without moving the pending day",async t=>{
+  const state = mockFamily(t);
+  await upsertCloudBadge("demo",daily);
+  state.failNext="ledger";
+  await assert.rejects(run([daily]));
+  const interrupted = await load();
+  assert.equal(interrupted.rule.pendingKey,day);
+  assert.equal(interrupted.ledger.length,0);
+  assert.equal(await pauseCloudBadge("demo",interrupted.rule,true),false);
+  await restoreCloudBackup("demo",interrupted,"overwrite");
+  const tomorrow = "2026-03-02";
+  const refresh = () => load().then(data=>run(data.badges,[day,tomorrow],tomorrow));
+  await refresh();
+  const recovered = await load();
+  assert.equal(recovered.rule.lastAward,day);
+  assert.equal(recovered.awards[0].unlockedAt,interrupted.rule.awardingAt);
+  await Promise.all([refresh(),refresh()]);
+  assert.equal(await refresh(),false);
+  const after = await load();
+  assert.deepEqual(after.awards.map(b=>b.periodStart),[day,tomorrow]);
+  assert.deepEqual(after.ledger.map(r=>r.points),[7,7]);
+  await restoreCloudBackup("transfer",after,"overwrite");
+  const other = await fetchCloudData("transfer");
+  assert.deepEqual(other.ledger.map(r=>r.id),after.awards.map(b=>"badge-reward:transfer:"+b.id));
+  assert.equal(await refreshCloudBadges("transfer",[session(tomorrow)],other.badges,[],[],undefined,tomorrow),false);
+});
+
+test("manual weekly recognition requires parent action and is limited to the current week",async t=>{
+  mockFamily(t);
+  const weekly = {...badge,period:"weekly",rewardPoints:0};
+  await upsertCloudBadge("demo",weekly);
+  await Promise.all([awardCloudBadge("demo",weekly),awardCloudBadge("demo",weekly)]);
+  const result = await load();
+  assert.equal(result.awards.length,1);
+  assert.equal(result.ledger.length,0);
+  assert.equal(await awardCloudBadge("demo",result.rule),false);
+  assert.equal(await awardCloudBadge("demo",result.awards[0]),false);
+  assert.equal(await awardCloudBadge("demo",weekly),false);
+});
+
+test("the last base award triggers both collection surprises in the same sync and only once",async t=>{
+  mockFamily(t);
+  const hidden = {...badge, category:"隐藏成就", rewardPoints:7};
+  const awards = [
+    {...hidden, id:"collector", conditionType:"collectedBadges", conditionValue:2},
+    {...hidden, id:"all", conditionType:"allBasic"},
+    journey,
+  ];
+  for (const b of awards) await upsertCloudBadge("demo",b);
+  assert.equal(await run(awards,[]),false);
+  assert.equal(await run(awards),true);
+  const result = await load();
+  assert.equal(result.badges.filter(b=>b.unlocked).length,3);
+  assert.deepEqual(result.ledger.map(r=>r.points),[5,7,7]);
+  assert.equal(await run(result.badges),false);
 });

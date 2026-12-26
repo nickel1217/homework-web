@@ -62,14 +62,95 @@ const emblems = {
     <path d="M19 7q1 17 17 19-16 2-17 19Q17 28 2 26 17 24 19 7Z" fill="currentColor" />
     <path d="M38 0q1 9 10 10-9 1-10 10-1-9-10-10 9-1 10-10Zm1 31q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8Z" stroke="none" />
   </>],
+  Sunrise: [24, <>
+    <path d="M24 4v6M9 10l4 5m26-5-4 5M2 24l5 1m39-1-5 1" stroke="white" strokeWidth="4" />
+    <path d="M10 31a14 14 0 0 1 28 0Z" fill="currentColor" />
+    <path d="M4 31h40M12 39h24" stroke="white" strokeWidth="4.5" />
+  </>],
+  Moon: [251, <>
+    <path d="M22 4A21 21 0 1 0 44 29C29 35 15 21 22 4Z" fill="currentColor" />
+    <path d="m35 3 3 7 8 2-6 5 1 8-6-4-7 4 2-8-6-5 8-2Z" strokeWidth="2" />
+  </>],
+  Pen: [337, <>
+    <path d="m8 28 24-24q4-4 11 3 5 5 1 9L20 40 3 45Z" />
+    <path d="m8 28 19-19 12 12-19 19Z" fill="currentColor" />
+    <path d="M14 34 33 15M6 38l4 4" />
+  </>],
+  Calculator: [177, <>
+    <rect x="7" y="2" width="34" height="44" rx="6" />
+    <rect x="12" y="8" width="24" height="10" rx="2" fill="currentColor" />
+    <path d="M13 27h6m-3-3v6m12-3h6m-20 8 4 4m0-4-4 4m14-4h6m-6 4h6" />
+  </>],
+  Globe: [199, <>
+    <circle cx="24" cy="24" r="21" />
+    <path d="M8 12h12l6 8-7 5v5l-8-2-7-8Zm15 31 1-7-6-7 6-5 13 3-5 9-5 7Zm19-25-6 2-6-7 6-5Z" fill="currentColor" />
+  </>],
+  Flask: [154, <>
+    <path d="M17 5h14v14l12 19q3 6-4 6H9q-7 0-4-6l12-19Z" />
+    <path d="M11 29q6-5 13-2t12 0l7 11q3 6-4 6H9q-7 0-4-6Z" fill="currentColor" />
+    <path d="M14 5h20" strokeWidth="4.5" />
+    <circle cx="22" cy="18" r="2" stroke="none" fill="currentColor" />
+    <circle cx="18" cy="34" r="2.5" stroke="none" />
+  </>],
+  Camera: [318, <>
+    <path d="M8 12h6l4-6h12l4 6h6q6 0 6 6v17q0 6-6 6H8q-6 0-6-6V18q0-6 6-6Z" />
+    <circle cx="24" cy="26" r="10" fill="currentColor" />
+    <path d="M19 25q1-4 5-4" stroke="white" fill="none" />
+    <path d="M37 18h2" strokeWidth="4" />
+  </>],
+  Lightbulb: [34, <>
+    <path d="M18 35c0-7-10-7-10-18a16 15 0 1 1 32 0c0 11-10 11-10 18Z" fill="currentColor" />
+    <path d="M17 35h14v4q0 6-7 6t-7-6Z" />
+    <path d="m18 19 6 6 6-6m-6 6v10" fill="none" />
+    <path d="M14 15q1-5 6-6" fill="none" stroke="white" strokeWidth="4" />
+  </>],
+  Sprout: [139, <>
+    <path d="M24 25Q21 2 46 3 46 28 24 25Z" fill="currentColor" />
+    <path d="M23 29Q3 33 2 10q21-1 21 19Z" />
+    <path d="M24 42V25l12-12M23 30 13 20" strokeWidth="3.5" fill="none" />
+    <path d="M11 43h26" stroke="white" strokeWidth="4" />
+  </>],
+  Search: [186, <>
+    <path d="m28 34 10 10q6 3 7-5L34 28Z" fill="currentColor" />
+    <circle cx="20" cy="20" r="17" />
+    <path d="M19 8q1 10 12 11-10 2-12 12Q18 21 8 19q10-1 11-11Z" fill="currentColor" strokeWidth="2" />
+  </>],
+  Planet: [267, <>
+    <circle cx="24" cy="24" r="17" />
+    <path d="M7 23C-13 42 34 19 37 13l-2-2c28-7-7 21-26 24Q-5 37 7 23Z" fill="currentColor" />
+    <path d="M14 20q2-6 9-7" fill="none" stroke="currentColor" strokeWidth="4" />
+  </>],
+  Gem: [213, <>
+    <path d="M10 7h28l8 12-22 25L2 19Z" />
+    <path d="M24 7 14 19l10 25 10-25Z" fill="currentColor" />
+    <path d="M3 19h42M10 7l4 12M38 7l-4 12" />
+  </>],
+  Mystery: [245, <>
+    <path d="M12 15C12 0 36 0 36 15c0 9-12 8-12 16" stroke="white" fill="none" strokeWidth="8" />
+    <circle cx="24" cy="42" r="4.5" stroke="none" />
+  </>],
 } as const;
 
-export function Medallion({ icon, unlocked, size = 86 }: { icon: string; unlocked: boolean; size?: number }) {
+// A numbered seal and rim distinguish levels even with a shared series icon.
+const levelColors = [
+  ["#075d44", "#55d89b", "#d1ffdf"],
+  ["#8a3e17", "#ee985f", "#ffe4bd"],
+  ["#465778", "#b9cde2", "#f6fcff"],
+  ["#925108", "#ffb11d", "#fff7b4"],
+  ["#075370", "#4adef2", "#dbfeff"],
+  ["#613099", "#c292fd", "#f7e5ff"],
+  ["#9a224e", "#ff728a", "#ffefaa"],
+] as const;
+
+export function Medallion({ icon, unlocked, size = 86, level }: {
+  icon: string; unlocked: boolean; size?: number; level?: number;
+}) {
   const id = useId();
   const [hue, emblem] = Object.hasOwn(emblems, icon) ? emblems[icon as keyof typeof emblems] : emblems.Medal;
   const tint = (light: number, muted: number) => `hsl(${hue} ${unlocked ? 78 : 32}% ${unlocked ? light : muted}%)`;
-  const edge = unlocked ? "#be6815" : "#9caec6";
-  const gleam = unlocked ? "#fff39b" : "#f5f9ff";
+  const [edge, rim, gleam] = !unlocked ? ["#9caec6", "#cbd6e6", "#f5f9ff"]
+    : level ? levelColors[level - 1] ?? levelColors[levelColors.length - 1]
+    : ["#be6815", "#ffc128", "#fff39b"];
 
   return (
     <svg width={size} height={size} viewBox="0 0 120 120" aria-hidden="true" focusable="false"
@@ -77,9 +158,9 @@ export function Medallion({ icon, unlocked, size = 86 }: { icon: string; unlocke
       <defs>
         <linearGradient id={`${id}-rim`} x1=".15" y1="0" x2=".85" y2="1">
           <stop stopColor={gleam} />
-          <stop offset=".25" stopColor={unlocked ? "#ffc128" : "#cbd6e6"} />
+          <stop offset=".25" stopColor={rim} />
           <stop offset=".46" stopColor={gleam} />
-          <stop offset=".7" stopColor={unlocked ? "#ff9c16" : "#acbdd1"} />
+          <stop offset=".7" stopColor={level ? rim : unlocked ? "#ff9c16" : "#acbdd1"} />
           <stop offset="1" stopColor={gleam} />
         </linearGradient>
         <radialGradient id={`${id}-face`} cx=".36" cy=".18" r=".87">
@@ -108,6 +189,10 @@ export function Medallion({ icon, unlocked, size = 86 }: { icon: string; unlocke
         <path d="M29 11q1 9 9 10-8 1-9 10-1-9-9-10 8-1 9-10Z" fill="white" />
         <circle cx="109" cy="75" r="3" fill={tint(56, 78)} />
       </>}
+      {level !== undefined && <g transform="translate(60 94)">
+        <circle r="16" fill={unlocked ? edge : "#536986"} stroke={gleam} strokeWidth="3" />
+        <text y="7" textAnchor="middle" fontSize={level < 10 ? 21 : 17} fontWeight="900" fill="white">{level}</text>
+      </g>}
     </svg>
   );
 }

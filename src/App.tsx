@@ -46,6 +46,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { badgeProgress } from "./badgeRules";
 import { BadgeGoal, BadgeWall, BadgeCelebration, type BadgeFilter } from "./Badges";
 import { RewardShop } from "./RewardShop";
 import { ScoreTrend } from "./ScoreTrend";
@@ -74,7 +75,6 @@ import {
   fetchCloudData,
   fetchCloudTaskDeletionIds,
   getPointBalance,
-  getBadgeStats,
   refreshCloudBadges,
   restoreCloudBackup,
   updateCloudSettings,
@@ -446,9 +446,9 @@ function App() {
   );
   const weekDays = getWeekDays(selectedTaskDate);
 
-  const badgeStats = useMemo(
-    () => getBadgeStats(state.tasks, state.exams, state.ledger, state.settings?.badgeStartDate),
-    [state.tasks, state.exams, state.ledger, state.settings?.badgeStartDate],
+  const progress = useMemo(
+    () => badgeProgress(state.tasks, state.exams, state.ledger, state.badges, state.settings?.badgeStartDate, currentDate),
+    [state.tasks, state.exams, state.ledger, state.badges, state.settings?.badgeStartDate, currentDate],
   );
 
   const statsWindow = useMemo(() => getStatsWindow(statsDate, statsRange), [statsDate, statsRange]);
@@ -916,7 +916,7 @@ function App() {
   }
 
 
-  const wall = { badges: state.badges, stats: badgeStats, pinned, ledger: state.ledger, familyCode };
+  const wall = { badges: state.badges, ...progress, pinned, ledger: state.ledger, familyCode };
   const visitBadges = (filter: BadgeFilter = "all") => {
     setBadgeFilter(filter);
     setImportDate(null);

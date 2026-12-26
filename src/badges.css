@@ -97,3 +97,70 @@
   .wall-controls > span { font-size: .8rem; margin-left: auto; }
   .wall-celebration { font-size: .89rem; gap: .25rem; }
 }
+
+.child-prizes { border-radius: 20px; overflow: hidden; }
+.prize-display, .prize-display > span, .wall-display, .display-slots, .display-slots button, .wall-categories,
+.wall-feedback, .stamp-display, .stamp-history > button, .step-row {
+  display: flex; align-items: center; gap: .6rem;
+}
+.prize-display {
+  width: 100%; padding: .4rem 1.2rem; color: var(--theme-ink);
+  border-top: 1px solid var(--theme-soft-strong); background: linear-gradient(115deg,#fffbeb,#fff);
+  font-size: .9rem; font-weight: 800; text-align: left;
+}
+.prize-display > span { min-width: 0; flex: 1; justify-content: center; overflow-wrap: anywhere; }
+.prize-display svg, .display-slots svg, .stamp-history svg { flex-shrink: 0; }
+.badge-goal .prize-display { margin-top: .85rem; padding: .4rem 0 0; font-size: .8rem; background: none; }
+.badge-goal .prize-display > span { flex-direction: column; gap: .1rem; text-align: center; }
+.badge-goal .prize-display strong, .badge-goal .prize-display > svg { display: none; }
+.wall-display { padding: 1rem 1.45rem; border-radius: 22px; gap: 1.7rem; }
+.wall-display h3 { font-size: 1.15rem; font-weight: 900; }
+.wall-display small { margin-left: .3rem; color: var(--theme-ink); }
+.wall-display p, .stamp-kind { font-size: .84rem; color: #596982; margin-top: .18rem; }
+.display-slots { flex: 1; min-width: 0; }
+.display-slots button {
+  flex: 1; min-width: 0; justify-content: center; min-height: 66px; font-size: .9rem; font-weight: 800;
+  border: 1px solid #f9dd8e; background: #fffae9; color: #8a470d; padding: .3rem; border-radius: 16px;
+}
+.display-slots span { overflow-wrap: anywhere; text-align: left; }
+.display-slots button.empty-slot { border: 2px dashed var(--theme-soft-strong); color: var(--theme-ink); background: var(--theme-soft); }
+.display-slots button:hover, .wall-categories button:hover { border-color: var(--theme-primary); }
+.wall-feedback { justify-content: space-between; padding: .4rem .85rem; background: var(--theme-soft); color: var(--theme-ink); border-radius: 14px; }
+.wall-feedback button { padding: .5rem; }
+.wall-controls { scroll-margin-top: 100px; }
+.wall-categories { flex-wrap: wrap; gap: .35rem; margin-top: -.45rem; }
+.wall-categories button {
+  font-size: .9rem; font-weight: 750; padding: 0 .9rem; min-height: 42px; border-radius: 24px;
+  border: 1px solid transparent; color: #526078;
+}
+.wall-categories button[aria-pressed=true] { background: var(--theme-soft-strong); color: var(--theme-ink); }
+.stamp-display { color: var(--theme-ink); min-height: 42px; font-weight: 800; gap: .25rem; }
+.stamp-display[aria-pressed=true] { color: #98520e; }
+.stamp-display:disabled { color: #64748b; }
+.stamp.mystery { justify-content: center; min-height: 230px; border: 2px dashed var(--theme-soft-strong); }
+.stamp-history { margin-top: .55rem; font-size: .86rem; }
+.stamp-history > button { width: 100%; justify-content: center; min-height: 44px; background: var(--theme-soft); color: var(--theme-ink); border-radius: 14px; font-weight: 800; }
+.stamp-history > button[aria-expanded=true] svg { transform: rotate(90deg); }
+.stamp-history > div { max-height: 18rem; overflow: auto; }
+.step-row { justify-content: space-between; padding: .35rem .1rem; border-bottom: 1px solid var(--theme-soft-strong); }
+.step-row span { flex: 1; text-align: left; font-weight: 750; }
+.step-row small { display: block; font-size: .76rem; font-weight: 600; color: #526078; }
+.stamp-actions:empty { display: none; }
+.stamp-grid { align-items: stretch; grid-template-columns: repeat(auto-fill,minmax(min(100%,275px),1fr)); }
+.stamp { width: 100%; min-height: 335px; }
+@media (max-width: 950px) {
+  .wall-display { flex-direction: column; align-items: stretch; gap: .7rem; }
+  .wall-display > div:first-child { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; }
+}
+@media (max-width: 640px) {
+  .wall-display { padding: .75rem; }
+  .wall-display > div:first-child { gap: .2rem .6rem; }
+  .display-slots button { position: relative; flex-direction: column; gap: .25rem; font-size: .78rem; align-self: stretch; }
+  .display-slots span { text-align: center; }
+  .display-slots button:not(.empty-slot) > svg:last-child { position: absolute; right: .3rem; top: .3rem; }
+  .wall-categories { display: grid; grid-template-columns: repeat(3,1fr); }
+  .wall-categories button { padding: 0 .2rem; }
+  .prize-display { font-size: .78rem; gap: .4rem; padding-inline: .6rem; }
+  .prize-display > span { flex-direction: column; gap: .1rem; text-align: center; }
+  .prize-display strong { max-width: 5em; flex-shrink: 0; text-align: center; }
+}

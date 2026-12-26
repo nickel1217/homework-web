@@ -44,7 +44,24 @@ export type ExamRecord = {
   examDate: string;
 };
 
+export type BadgeCategory = "学习习惯" | "学习进步" | "自主能力" | "学科成就" | "隐藏成就";
+export type BadgePeriod = "daily" | "weekly" | "monthly";
+export type BadgeLevel = { name: string; target: number; points: number };
+
 export type Badge = {
+  category?: BadgeCategory;
+  period?: BadgePeriod;
+  levels?: BadgeLevel[];
+  earlyTime?: string;
+  scoreThreshold?: number;
+  /** Repeatable rules keep a cursor. Each award is its own immutable badge. */
+  lastAward?: string;
+  pendingKey?: string;
+  paused?: boolean;
+  seriesId?: string;
+  level?: number;
+  periodStart?: string;
+  showcaseAt?: string;
   id: string;
   name: string;
   description: string;
