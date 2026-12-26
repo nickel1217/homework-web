@@ -1,5 +1,11 @@
 import {
   Award,
+  Camera,
+  ChevronRight,
+  Pause,
+  Play,
+  RefreshCw,
+  X,
   BarChart3,
   BookOpen,
   CalendarCheck,
@@ -43,16 +49,19 @@ import {
   CartesianGrid,
   Cell,
   Legend,
-  Line,
-  LineChart,
   Pie,
   PieChart,
-  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
+import { ScoreTrend } from "./ScoreTrend";
+import { PlanetScene } from "./PlanetScene";
+import { Welcome } from "./Welcome";
+import { parseBackup } from "./backup";
+import { completionPoints, elapsedSeconds, formatClock, getTaskDueDate, getTaskElapsedMinutes, toEditableTaskPatch } from "./taskLogic";
+import "./workspace.css";
 import { DEFAULT_OCR_PROXY_URL, parseHomeworkText, recognizeHomeworkWithBaidu, testBaiduOcrConfig, type OcrDraftTask } from "./ocr";
 import {
   addCloudExam,
@@ -76,6 +85,7 @@ import {
   restoreCloudBackup,
   updateCloudSettings,
   updateCloudTask,
+  updateCloudTaskIfUnchanged,
   deleteCloudExam,
   deleteCloudSubject,
   updateCloudExam,
@@ -206,10 +216,12 @@ function emptyTask(startDate = today()): Omit<Task, "id" | "createdAt"> {
 
 function App() {
   const [theme, setTheme] = useState<ThemeId>(() => normalizeTheme(localStorage.getItem(themeKey)));
-  const [familyCode, setFamilyCode] = useState(() => localStorage.getItem(familyCodeKey) ?? DEFAULT_FAMILY_CODE);
+  const [familyCode] = useState(() => localStorage.getItem(familyCodeKey) ?? DEFAULT_FAMILY_CODE);
   const [familyCodeDraft, setFamilyCodeDraft] = useState(() => localStorage.getItem(familyCodeKey) ?? DEFAULT_FAMILY_CODE);
   const [userRole, setUserRole] = useState<"student" | "parent" | null>(() => (localStorage.getItem(userRoleKey) as "student" | "parent" | null) ?? null);
-  const [parentCodeDraft, setParentCodeDraft] = useState("");
+  const [taskForm, setTaskForm] = useState<"manual" | "ocr" | null>(null);
+  const [taskFormError, setTaskFormError] = useState("");
+  const [savingTask, setSavingTask] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>("dashboard");
   const [state, setState] = useState<AppState>({
     tasks: [],
@@ -239,7 +251,7 @@ function App() {
     examName: "",
     score: 95,
     totalScore: 100,
-    averageScore: 85,
+    averageScore: 0,
     classRank: 0,
     rewardPoints: 0,
     examDate: today(),
@@ -266,7 +278,8 @@ function App() {
   const [ocrDrafts, setOcrDrafts] = useState<OcrDraftItem[]>([]);
   const [ocrText, setOcrText] = useState("");
   const [isRecognizing, setIsRecognizing] = useState(false);
-  const [focusTask, setFocusTask] = useState<Task | null>(null);
+  const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
+  const focusTask = state.tasks.find((task) => task.id === focusTaskId && task.status !== "completed");
   const [taskToDelete, setTaskToDelete] = useState<Task | null>(null);
   const [taskStartConflict, setTaskStartConflict] = useState<TaskStartConflict | null>(null);
   const [repeatTaskAction, setRepeatTaskAction] = useState<RepeatTaskAction | null>(null);
@@ -280,45 +293,65 @@ function App() {
     badgeStartDate: today(),
     baiduOcr: loadLocalOcrSettings(),
   });
-  const [cloudStatus, setCloudStatus] = useState("正在连接 Supabase...");
+  const [cloudStatus, setCloudStatus] = useState("正在同步…");
   const [isCloudBusy, setIsCloudBusy] = useState(false);
+  const [syncFailed, setSyncFailed] = useState(false);
+  const [notice, setNotice] = useState("");
+  const syncVersion = useRef(0);
+  const syncing = useRef(false);
+  const importing = useRef(false);
+  const [restoring, setRestoring] = useState(false);
+  const [posting, setPosting] = useState(false);
 
   const load = async () => {
+    if (importing.current) return;
+    const version = ++syncVersion.current;
+    syncing.current = true;
     setIsCloudBusy(true);
     try {
-      await ensureCloudSeedData(familyCode);
-      const data = await fetchCloudData(familyCode);
-      await applyOverduePenalties(data.tasks);
-      await ensureRepeatInstances(data.tasks);
-      const withRepeats = await fetchCloudData(familyCode);
-      const stalePausedTasks = await pauseStaleRunningTasks(withRepeats.tasks);
-      const afterPause = stalePausedTasks.length > 0 ? await fetchCloudData(familyCode) : withRepeats;
-      await ensureDailyTaskPlans(afterPause.tasks);
-      await refreshCloudBadges(familyCode, afterPause.tasks, afterPause.badges, afterPause.exams, afterPause.ledger ?? [], afterPause.settings?.[0]?.badgeStartDate);
-      const refreshed = await fetchCloudData(familyCode);
-      const loadedDeletedTaskIds = await fetchCloudTaskDeletionIds(familyCode);
-      const settings = refreshed.settings[0] ?? { id: "default", childName: "小朋友", badgeStartDate: today() };
-      setDeletedTaskIds(loadedDeletedTaskIds);
+      const [initial, deletions] = await Promise.all([fetchCloudData(familyCode), fetchCloudTaskDeletionIds(familyCode)]);
+      if (version !== syncVersion.current) return;
+      const [seeded, created] = await Promise.all([
+        ensureCloudSeedData(familyCode, initial),
+        ensureRepeatInstances(initial.tasks, deletions),
+      ]);
+      let data = seeded || created ? await fetchCloudData(familyCode) : initial;
+      if (version !== syncVersion.current) return;
+      if (await reconcileTasks(data.tasks)) data = await fetchCloudData(familyCode);
+      if (version !== syncVersion.current) return;
+      const [planned, unlocked] = await Promise.all([
+        ensureDailyTaskPlans(data.tasks),
+        refreshCloudBadges(familyCode, data.tasks, data.badges, data.exams, data.ledger ?? [], data.settings[0]?.badgeStartDate),
+      ]);
+      if (planned || unlocked) data = await fetchCloudData(familyCode);
+      if (version !== syncVersion.current) return;
+      const settings = data.settings[0] ?? { id: "default", childName: "小朋友", badgeStartDate: today() };
+      setDeletedTaskIds(deletions);
       setState({
-        tasks: refreshed.tasks,
-        exams: refreshed.exams,
-        badges: refreshed.badges,
-        rewards: refreshed.rewards,
-        subjects: refreshed.subjects ?? [],
-        ledger: refreshed.ledger ?? [],
+        tasks: data.tasks,
+        exams: data.exams,
+        badges: data.badges,
+        rewards: data.rewards,
+        subjects: data.subjects ?? [],
+        ledger: data.ledger ?? [],
         settings,
-        points: getPointBalance(refreshed.ledger ?? []),
+        points: getPointBalance(data.ledger ?? []),
       });
-      setCloudStatus(stalePausedTasks.length > 0 ? `已自动暂停跨日作业：${stalePausedTasks.map((task) => task.title).join("、")}` : `已连接家庭同步码：${familyCode}`);
-    } catch (error) {
-      setCloudStatus(error instanceof Error ? error.message : "Supabase 连接失败");
+      setSyncFailed(false);
+      setCloudStatus("家庭数据已同步");
+    } catch {
+      if (version !== syncVersion.current) return;
+      setSyncFailed(true);
+      setCloudStatus("同步失败，请检查网络后重试。");
     } finally {
-      setIsCloudBusy(false);
+      if (version === syncVersion.current) {
+        syncing.current = false;
+        setIsCloudBusy(false);
+      }
     }
   };
 
-  const ensureRepeatInstances = async (tasks: Task[]) => {
-    const deletedTaskIds = await fetchCloudTaskDeletionIds(familyCode);
+  const ensureRepeatInstances = async (tasks: Task[], deletedTaskIds: Set<string>) => {
     const existingIds = new Set(tasks.map((task) => task.id));
     const creates: Task[] = tasks.flatMap((task) => {
       if (task.repeatType === "none" || isRepeatGeneratedInstanceTask(task)) return [];
@@ -338,31 +371,30 @@ function App() {
         };
       });
     });
-    await addCloudTasks(familyCode, creates);
+    await addCloudTasks(familyCode, creates, true);
     return creates.length;
   };
 
-  const applyOverduePenalties = async (tasks: Task[]) => {
-    const todayDate = today();
-    const overdueTasks = tasks.filter((task) => task.autoComplete && task.status !== "completed" && task.status !== "expired" && getTaskDueDate(task) < todayDate);
-    await Promise.all(
-      overdueTasks.map(async (task) => {
-        await updateCloudTask(familyCode, task.id, { status: "expired" });
-        if (task.penaltyPoints > 0) await addCloudLedger(familyCode, "adjust", -task.penaltyPoints, `未按期完成作业：${task.title}`);
-      }),
-    );
-  };
-
-  const pauseStaleRunningTasks = async (tasks: Task[]) => {
-    const todayDate = today();
-    const staleTasks = tasks.filter((task) => task.status === "running" && task.startTime && getLocalDateFromIso(task.startTime) < todayDate);
-    await Promise.all(
-      staleTasks.map((task) => {
-        const actualMinutes = (task.actualMinutes ?? 0) + getTaskRunMinutesUntilEndOfStartDay(task);
-        return updateCloudTask(familyCode, task.id, { status: "paused", startTime: null, actualMinutes });
-      }),
-    );
-    return staleTasks;
+  const reconcileTasks = async (tasks: Task[]) => {
+    const date = today();
+    // Freeze the clock and expire in one write so a midnight penalty never drops a session.
+    const changes = tasks.flatMap((task) => {
+      const stale = task.status === "running" && task.startTime && getLocalDateFromIso(task.startTime) < date;
+      const expired = task.autoComplete && task.status !== "completed" && task.status !== "expired"
+        && getTaskDueDate(task) < date && (task.status !== "running" || stale);
+      if (!stale && !expired) return [];
+      return [async () => {
+        const changed = await updateCloudTaskIfUnchanged(familyCode, task, {
+          status: expired ? "expired" : "paused",
+          ...(stale ? { actualMinutes: getTaskElapsedMinutes(task), startTime: null } : {}),
+        });
+        if (changed && expired && task.penaltyPoints > 0) {
+          await addCloudLedger(familyCode, "adjust", -task.penaltyPoints, `未按期完成作业：${task.title}`, `penalty:${familyCode}:${task.id}`);
+        }
+      }];
+    });
+    await Promise.all(changes.map((change) => change()));
+    return changes.length > 0;
   };
 
   const ensureDailyTaskPlans = async (tasks: Task[]) => {
@@ -382,32 +414,54 @@ function App() {
         planDate,
         plannedMinutes: Math.max(0, (task.plannedMinutes ?? 0) - (task.actualMinutes ?? 0)),
       }));
-    await Promise.all(plans.map((plan) => deleteCloudTaskDailyPlans(familyCode, plan.taskId)));
     await upsertCloudTaskDailyPlans(familyCode, plans);
+    return plans.length > 0;
   };
 
   useEffect(() => {
     void load();
+    return () => { syncVersion.current++; };
   }, [currentDate, familyCode]);
 
   useEffect(() => {
-    const interval = window.setInterval(() => setCurrentDate(today()), 60000);
-    return () => window.clearInterval(interval);
-  }, []);
+    const refresh = () => {
+      if (document.hidden) return;
+      const date = today();
+      if (currentDate !== date) {
+        setSelectedTaskDate((previous) => previous === currentDate ? date : previous);
+        setStatsDate((previous) => previous === currentDate ? date : previous);
+        setCurrentDate(date);
+      } else if (userRole && !isCloudBusy && !busyTaskId && !savingTask && state.settings) {
+        void load();
+      }
+    };
+    const interval = window.setInterval(refresh, 60000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [currentDate, userRole, isCloudBusy, busyTaskId, savingTask, state.settings]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 5500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    if (!focusTaskId) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !taskStartConflict) setFocusTaskId(null);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [focusTaskId, taskStartConflict]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem(themeKey, theme);
   }, [theme]);
-
-  useEffect(() => {
-    if (editingTaskId || taskDraft.title.trim() || taskDraft.description?.trim() || taskDraft.startDate >= currentDate) return;
-    setTaskDraft({
-      ...taskDraft,
-      startDate: currentDate,
-      endDate: taskDraft.endDate && taskDraft.endDate < currentDate ? undefined : taskDraft.endDate,
-    });
-  }, [currentDate, editingTaskId, taskDraft.description, taskDraft.endDate, taskDraft.startDate, taskDraft.title]);
 
   useEffect(() => {
     if (state.settings) {
@@ -416,16 +470,7 @@ function App() {
         baiduOcr: loadLocalOcrSettings(),
       });
     }
-  }, [state.settings]);
-
-  useEffect(() => {
-    const interval = window.setInterval(() => {
-      if (state.tasks.some((task) => task.status === "running")) {
-        void load();
-      }
-    }, 30000);
-    return () => window.clearInterval(interval);
-  }, [state.tasks]);
+  }, [state.settings?.id, state.settings?.childName, state.settings?.parentPassword, state.settings?.badgeStartDate]);
 
   useEffect(() => {
     if (userRole !== "parent" && ["subjects", "settings"].includes(activeTab)) {
@@ -435,7 +480,7 @@ function App() {
 
   const todayTasks = state.tasks.filter((task) => taskOverlapsDate(task, today(), deletedTaskIds));
   const subjects = state.subjects.length > 0 ? state.subjects : fallbackSubjects;
-  const visibleSubjects = subjects.filter((subject) => subject.showOnHome);
+  const visibleSubjects = useMemo(() => subjects.filter((subject) => subject.showOnHome), [subjects]);
   const visibleTabs = tabs.filter((tab) => userRole === "parent" || !["subjects", "settings"].includes(tab.id));
   const completedToday = todayTasks.filter((task) => isTaskCompletedOnDate(task, today()));
   const studyMinutesToday = todayTasks.reduce((sum, task) => sum + getTaskMinutesForDate(task, today()), 0);
@@ -462,12 +507,6 @@ function App() {
   );
   const weekDays = getWeekDays(selectedTaskDate);
 
-  const scoreTrendPoints = useMemo(() => buildScoreTrend(state.exams, visibleSubjects), [state.exams, visibleSubjects]);
-  const scoreTrendRows = useMemo(() => buildSubjectScoreTrendRows(scoreTrendPoints), [scoreTrendPoints]);
-  const scoreTrendDomain = useMemo(() => getScoreTrendDomain(scoreTrendPoints), [scoreTrendPoints]);
-  const latestScorePoint = scoreTrendPoints[scoreTrendPoints.length - 1];
-  const previousSameSubjectScore = latestScorePoint ? [...scoreTrendPoints.slice(0, -1)].reverse().find((point) => point.subject === latestScorePoint.subject) : undefined;
-  const scoreTrendDelta = latestScorePoint && previousSameSubjectScore ? latestScorePoint.score - previousSameSubjectScore.score : null;
   const badgeStats = useMemo(
     () => getBadgeStats(state.tasks, state.exams, state.ledger, state.settings?.badgeStartDate),
     [state.tasks, state.exams, state.ledger, state.settings?.badgeStartDate],
@@ -527,45 +566,64 @@ function App() {
   const studyTimeline = useMemo(() => buildStudyTimeline(state.tasks, statsDates, deletedTaskIds), [state.tasks, statsDates, deletedTaskIds]);
   const filteredLedger = useMemo(() => filterLedger(state.ledger, ledgerRange, ledgerDateFrom, ledgerDateTo), [state.ledger, ledgerRange, ledgerDateFrom, ledgerDateTo]);
 
+  const resetTaskFilters = () => {
+    setHideCompletedTasks(false);
+    setTaskStatusFilter("全部状态");
+    setTaskSubjectFilter("全部学科");
+    setTaskTypeFilter("全部类别");
+  };
+
+  const showPlans = (add = false) => {
+    resetTaskFilters();
+    setSelectedTaskDate(today());
+    setTaskForm(add ? "manual" : null);
+    if (add && !editingTaskId && !taskDraft.title) setTaskDraft({ ...taskDraft, startDate: today() });
+    setActiveTab("tasks");
+    window.scrollTo(0, 0);
+  };
+
   const addTask = async () => {
-    if (!taskDraft.title.trim()) return;
-    const currentEditingTask = editingTaskId ? state.tasks.find((item) => item.id === editingTaskId) : undefined;
+    if (savingTask) return;
+    if (!taskDraft.title.trim()) return setTaskFormError("请填写作业名称。");
+    if (!taskDraft.startDate || (taskDraft.endDate && taskDraft.endDate < taskDraft.startDate)) {
+      return setTaskFormError("请检查日期，结束日期不能早于开始日期。");
+    }
+    if (taskDraft.repeatType === "weekly" && !taskDraft.repeatDays?.length) return setTaskFormError("请选择每周要做作业的日子。");
+    if (!taskDraft.plannedMinutes || taskDraft.plannedMinutes < 1) return setTaskFormError("计划时间至少为 1 分钟。");
+    const current = state.tasks.find((item) => item.id === editingTaskId);
+    if (editingTaskId && !current) return setTaskFormError("作业已被删除，请取消修改后重新添加。");
     const task = normalizeTaskPoints({
       ...taskDraft,
       id: editingTaskId ?? crypto.randomUUID(),
       title: taskDraft.title.trim(),
-      createdAt: editingTaskId ? currentEditingTask?.createdAt ?? nowIso() : nowIso(),
+      createdAt: current?.createdAt ?? nowIso(),
     });
-    if (editingTaskId && editingRepeatSeriesFrom && currentEditingTask) {
-      const tasksToUpdate = getRepeatSeriesTasks(currentEditingTask, state.tasks, editingRepeatSeriesFrom);
-      await Promise.all(
-        tasksToUpdate.map(async (item) => {
-          await deleteCloudTaskDailyPlans(familyCode, item.id);
-          return updateCloudTask(familyCode, item.id, toEditableTaskPatch(normalizeTaskPoints({
-            ...item,
-            category: task.category,
-            assignmentType: task.assignmentType,
-            title: task.title,
-            description: task.description,
-            plannedMinutes: task.plannedMinutes,
-            repeatType: task.repeatType,
-            repeatDays: task.repeatDays,
-            endDate: task.endDate,
-            autoComplete: task.autoComplete,
-            rewardPoints: task.rewardPoints,
-            penaltyPoints: task.penaltyPoints,
-            overduePoints: task.overduePoints,
-          })));
-        }),
-      );
-    } else if (editingTaskId) {
-      await deleteCloudTaskDailyPlans(familyCode, editingTaskId);
-      await updateCloudTask(familyCode, editingTaskId, toEditableTaskPatch(task));
-    } else await addCloudTasks(familyCode, buildRepeatSeriesTasks(task));
-    setTaskDraft(editingTaskId ? emptyTask(currentDate) : getNextTaskDraft(taskDraft, currentDate));
-    setEditingTaskId(null);
-    setEditingRepeatSeriesFrom(null);
-    await load();
+    setTaskFormError("");
+    setSavingTask(true);
+    try {
+      if (current && editingRepeatSeriesFrom) {
+        const series = getRepeatSeriesTasks(current, state.tasks, editingRepeatSeriesFrom);
+        await Promise.all(series.map((item) =>
+          updateCloudTask(familyCode, item.id, toEditableTaskPatch({ ...task, startDate: item.startDate })),
+        ));
+      } else if (current) {
+        await updateCloudTask(familyCode, current.id, toEditableTaskPatch(task));
+      } else {
+        await addCloudTasks(familyCode, buildRepeatSeriesTasks(task));
+      }
+      setSelectedTaskDate(task.startDate);
+      resetTaskFilters();
+      setTaskDraft(current ? emptyTask(currentDate) : getNextTaskDraft(taskDraft, currentDate));
+      setEditingTaskId(null);
+      setEditingRepeatSeriesFrom(null);
+      setTaskForm(null);
+      setNotice(current ? "作业已修改" : "作业已添加");
+      await load();
+    } catch {
+      setTaskFormError("保存失败，请检查网络后再试。");
+    } finally {
+      setSavingTask(false);
+    }
   };
 
   const requestEditTask = (task: Task) => {
@@ -592,15 +650,11 @@ function App() {
     setUserRole("student");
   };
 
-  const enterAsParent = () => {
-    const password = state.settings?.parentPassword ?? settingsDraft.parentPassword ?? "admin";
-    if (parentCodeDraft.trim() !== password) {
-      setCloudStatus("家长验证失败：请输入家长密码。初始密码是 admin。");
-      return;
-    }
+  const enterAsParent = (password: string) => {
+    if (!state.settings || password.trim() !== (state.settings.parentPassword || "admin")) return false;
     localStorage.setItem(userRoleKey, "parent");
     setUserRole("parent");
-    setParentCodeDraft("");
+    return true;
   };
 
   const switchRole = () => {
@@ -638,13 +692,13 @@ function App() {
         tasks: current.tasks.filter((item) => !tasksToDelete.some((deletedTask) => deletedTask.id === item.id)),
       }));
       if (editingTaskId && tasksToDelete.some((item) => item.id === editingTaskId)) cancelTaskEdit();
-      if (focusTask && tasksToDelete.some((item) => item.id === focusTask.id)) setFocusTask(null);
+      if (focusTask && tasksToDelete.some((item) => item.id === focusTask.id)) setFocusTaskId(null);
       setTaskToDelete(null);
       setRepeatTaskAction(null);
       setCloudStatus(scope === "series" ? `已删除重复序列：${task.title}` : `已删除：${task.title}`);
       await load();
     } catch (error) {
-      setCloudStatus(error instanceof Error ? error.message : "任务删除失败");
+      setNotice(error instanceof Error ? error.message : "任务删除失败");
     } finally {
       setBusyTaskId(null);
     }
@@ -652,6 +706,8 @@ function App() {
 
   const editTask = (task: Task) => {
     setActiveTab("tasks");
+    setTaskForm("manual");
+    setTaskFormError("");
     setEditingTaskId(task.id);
     setTaskDraft({
       category: task.category,
@@ -682,103 +738,67 @@ function App() {
     setEditingTaskId(null);
     setEditingRepeatSeriesFrom(null);
     setTaskDraft(emptyTask(currentDate));
+    setTaskFormError("");
+    setTaskForm(null);
   };
 
-  const startTask = async (task: Task, options: { skipRunningCheck?: boolean } = {}) => {
-    if (!options.skipRunningCheck) {
-      const runningTask = state.tasks.find((item) => item.status === "running" && item.id !== task.id);
-      if (runningTask) {
-        setTaskStartConflict({ runningTask, nextTask: task });
-        return false;
-      }
+  const runTaskAction = async (task: Task, action: "start" | "pause" | "finish", switchFrom?: Task) => {
+    if (busyTaskId || task.status === "completed") return;
+    const running = state.tasks.find((item) => item.status === "running" && item.id !== task.id);
+    if (action === "start" && running && running.id !== switchFrom?.id) {
+      setTaskStartConflict({ runningTask: running, nextTask: task });
+      return;
     }
+    let pointsPending = false;
     setBusyTaskId(task.id);
+    const conflict = () => setNotice("作业状态已变动，正在同步，请确认后再试。");
     try {
-      const startTime = nowIso();
-      await updateCloudTask(familyCode, task.id, { status: "running", startTime });
-      setState((current) => ({
-        ...current,
-        tasks: current.tasks.map((item) => (item.id === task.id ? { ...item, status: "running", startTime } : item)),
-      }));
-      setCloudStatus(`已开始：${task.title}`);
-      await load();
-      return true;
-    } catch (error) {
-      setCloudStatus(error instanceof Error ? error.message : "任务开始失败");
-      return false;
-    } finally {
-      setBusyTaskId(null);
-    }
-  };
-
-  const confirmStartAfterPause = async () => {
-    if (!taskStartConflict) return;
-    const { runningTask, nextTask } = taskStartConflict;
-    setBusyTaskId(runningTask.id);
-    try {
-      const runningTasks = state.tasks.filter((task) => task.status === "running" && task.id !== nextTask.id);
-      await Promise.all(
-        runningTasks.map((task) => {
-          const actualMinutes = (task.actualMinutes ?? 0) + getTaskRunMinutes(task);
-          return updateCloudTask(familyCode, task.id, { status: "paused", startTime: null, actualMinutes });
-        }),
-      );
-      setState((current) => ({
-        ...current,
-        tasks: current.tasks.map((item) => {
-          const pausedTask = runningTasks.find((task) => task.id === item.id);
-          if (!pausedTask) return item;
-          return { ...item, status: "paused", startTime: undefined, actualMinutes: (pausedTask.actualMinutes ?? 0) + getTaskRunMinutes(pausedTask) };
-        }),
-      }));
-      if (focusTask && runningTasks.some((task) => task.id === focusTask.id)) {
-        setFocusTask({ ...focusTask, status: "paused", startTime: undefined, actualMinutes: getTaskElapsedMinutes(focusTask) });
+      if (switchFrom) {
+        const paused = await updateCloudTaskIfUnchanged(familyCode, switchFrom, {
+          status: "paused", startTime: null, actualMinutes: getTaskElapsedMinutes(switchFrom),
+        });
+        if (!paused) return conflict();
       }
+      const now = new Date();
+      const date = toLocalDateInputValue(now);
+      const actualMinutes = getTaskElapsedMinutes(task, now.getTime());
+      const patch = action === "start"
+        ? { status: "running" as const, startTime: now.toISOString() }
+        : action === "pause"
+          ? { status: "paused" as const, startTime: null, actualMinutes }
+          : { status: "completed" as const, startTime: task.status === "running" ? task.startTime : null, endTime: now.toISOString(), actualMinutes };
+      if (!await updateCloudTaskIfUnchanged(familyCode, task, patch)) return conflict();
+      setState((current) => ({
+        ...current,
+        tasks: current.tasks.map((item) => item.id === task.id ? { ...item, ...patch, startTime: patch.startTime ?? undefined } : item),
+      }));
+      if (action === "start") setFocusTaskId(task.id);
+      if (action === "finish") {
+        setFocusTaskId(null);
+        const points = completionPoints(task, date);
+        if (points) {
+          pointsPending = true;
+          await addCloudLedger(familyCode, points > 0 ? "earn" : "adjust", points,
+            (getTaskDueDate(task) < date ? "逾期完成" : "按时完成") + "作业：" + task.title, "complete:" + familyCode + ":" + task.id);
+          pointsPending = false;
+        }
+        setNotice("完成了「" + task.title + "」" + (points ? "，积分 " + (points > 0 ? "+" : "") + points : ""));
+      }
+    } catch {
+      setNotice(pointsPending ? "作业已完成，积分写入未确认。请家长核对积分明细。" : "操作未确认，请检查网络和最新作业状态。");
+    } finally {
       setTaskStartConflict(null);
-      await startTask(nextTask, { skipRunningCheck: true });
-    } catch (error) {
-      setCloudStatus(error instanceof Error ? error.message : "切换作业失败");
+      await load();
       setBusyTaskId(null);
     }
   };
 
-  const pauseTask = async (task: Task) => {
-    setBusyTaskId(task.id);
-    try {
-      const elapsed = getTaskRunMinutes(task);
-      const actualMinutes = (task.actualMinutes ?? 0) + elapsed;
-      await updateCloudTask(familyCode, task.id, { status: "paused", startTime: null, actualMinutes });
-      setState((current) => ({
-        ...current,
-        tasks: current.tasks.map((item) => (item.id === task.id ? { ...item, status: "paused", startTime: undefined, actualMinutes } : item)),
-      }));
-      setCloudStatus(`已暂停：${task.title}`);
-      await load();
-    } catch (error) {
-      setCloudStatus(error instanceof Error ? error.message : "任务暂停失败");
-    } finally {
-      setBusyTaskId(null);
-    }
-  };
-
-  const completeTask = async (task: Task) => {
-    if (task.status === "completed") return;
-    setBusyTaskId(task.id);
-    try {
-      const actualMinutes = getTaskActualMinutesOnComplete(task);
-      const points = task.autoComplete ? (isTaskOverdue(task) ? task.overduePoints : task.rewardPoints) : 0;
-      await updateCloudTask(familyCode, task.id, { status: "completed", startTime: task.status === "running" && task.startTime ? task.startTime : null, endTime: nowIso(), actualMinutes });
-      if (points !== 0) await addCloudLedger(familyCode, points > 0 ? "earn" : "adjust", points, `${isTaskOverdue(task) ? "逾期完成" : "按时完成"}作业：${task.title}`);
-      setCloudStatus(`已完成：${task.title}${points ? `，${points > 0 ? "+" : ""}${points} 分` : ""}`);
-      await load();
-    } catch (error) {
-      setCloudStatus(error instanceof Error ? error.message : "任务完成失败");
-    } finally {
-      setBusyTaskId(null);
-    }
-  };
+  const startTask = (task: Task) => runTaskAction(task, "start");
+  const pauseTask = (task: Task) => runTaskAction(task, "pause");
+  const completeTask = (task: Task) => runTaskAction(task, "finish");
 
   const addExam = async () => {
+    if (!examDraft.examDate) return setExamError("请选择考试日期。");
     if (!examDraft.examName.trim()) {
       setExamError("请填写考试名称。");
       return;
@@ -836,6 +856,11 @@ function App() {
 
   const saveSubject = async () => {
     if (!subjectDraft.name.trim()) return;
+    if (subjects.some((s) => s.id !== subjectDraft.id && s.name === subjectDraft.name.trim())) return setNotice("这个科目已经存在。");
+    const oldName = subjects.find((s) => s.id === subjectDraft.id)?.name;
+    if (oldName && oldName !== subjectDraft.name.trim() && (state.tasks.some((t) => t.category === oldName) || state.exams.some((e) => e.subject === oldName))) {
+      return setNotice("已有作业或成绩使用这个科目，请保留原名称。");
+    }
     await upsertCloudSubject(familyCode, {
       ...subjectDraft,
       id: subjectDraft.id || crypto.randomUUID(),
@@ -848,7 +873,7 @@ function App() {
 
   const removeSubject = async (subject: Subject) => {
     if (state.tasks.some((task) => task.category === subject.name) || state.exams.some((exam) => exam.subject === subject.name)) {
-      setCloudStatus("这个科目已有任务或成绩，暂时不能删除。");
+      setNotice("这个科目已有任务或成绩，暂时不能删除。");
       return;
     }
     await deleteCloudSubject(familyCode, subject.id);
@@ -886,18 +911,32 @@ function App() {
     await load();
   };
 
-  const redeemReward = async (reward: Reward) => {
-    if (state.points < reward.pointsCost) return;
-    await addCloudLedger(familyCode, "spend", -reward.pointsCost, `兑换奖励：${reward.title}`);
-    await load();
+  const postLedger = async (type: PointLedger["type"], points: number, reason: string) => {
+    if (posting) return;
+    setPosting(true);
+    try {
+      await addCloudLedger(familyCode, type, points, reason);
+      if (type !== "spend") setLedgerDraft({ reason: "", points: 0 });
+      setNotice(type === "spend" ? "兑换成功" : "积分已记录");
+    } catch {
+      setNotice("未确认积分是否写入，请先核对明细。");
+    } finally {
+      await load();
+      setPosting(false);
+    }
   };
 
-  const saveManualLedger = async () => {
-    if (!ledgerDraft.reason.trim() || ledgerDraft.points === 0) return;
-    const points = Number(ledgerDraft.points);
-    await addCloudLedger(familyCode, points > 0 ? "earn" : "adjust", points, ledgerDraft.reason.trim());
-    setLedgerDraft({ reason: "", points: 0 });
-    await load();
+  const redeemReward = (reward: Reward) => {
+    if (posting || !reward.enabled || state.points < reward.pointsCost) return;
+    if (!window.confirm("用 " + reward.pointsCost + " 积分兑换「" + reward.title + "」吗？")) return;
+    return postLedger("spend", -reward.pointsCost, "兑换奖励：" + reward.title);
+  };
+
+  const saveManualLedger = () => {
+    if (!ledgerDraft.reason.trim() || !Number.isInteger(ledgerDraft.points) || ledgerDraft.points === 0) {
+      return setNotice("请填写积分原因和非零整数分值。");
+    }
+    return postLedger(ledgerDraft.points > 0 ? "earn" : "adjust", ledgerDraft.points, ledgerDraft.reason.trim());
   };
 
   const removeLedger = async (id: string) => {
@@ -938,7 +977,8 @@ function App() {
 
   const downloadBackup = async () => {
     const backup: BackupData = {
-      tasks: state.tasks,
+      tasks: state.tasks.filter((task) => !deletedTaskIds.has(task.id)),
+      deletedTaskIds: [...deletedTaskIds],
       exams: state.exams,
       badges: state.badges,
       rewards: state.rewards,
@@ -957,18 +997,41 @@ function App() {
   };
 
   const importBackup = async (file: File, mode: "overwrite" | "merge") => {
-    const text = await file.text();
-    await restoreCloudBackup(familyCode, JSON.parse(text), mode);
-    await load();
+    try {
+      const backup = parseBackup(await file.text());
+      const counts = [backup.tasks.length + " 项作业", backup.exams.length + " 条成绩", backup.ledger ? backup.ledger.length + " 条积分记录" : "保留现有积分记录"];
+      const warning = mode === "overwrite" ? "将覆盖当前家庭的数据，空列表也会覆盖原记录。建议先导出现有备份。确认继续吗？" : "要把这些记录合并到当前家庭吗？";
+      if (!window.confirm(counts.join("，") + "。\n" + warning)) return;
+      if (syncing.current || importing.current) return setNotice("正在同步，请稍后重试。");
+      importing.current = true;
+      setRestoring(true);
+      try {
+        await restoreCloudBackup(familyCode, backup, mode);
+      } finally {
+        importing.current = false;
+        setRestoring(false);
+      }
+      setNotice("备份已导入");
+      await load();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "导入失败，请检查当前数据后重试。");
+    }
   };
 
   const saveSettings = async () => {
-    const nextSettings = { ...settingsDraft, baiduOcr: normalizeOcrSettings(settingsDraft.baiduOcr) };
-    await updateCloudSettings(familyCode, nextSettings);
-    localStorage.setItem(ocrSettingsKey, JSON.stringify(nextSettings.baiduOcr));
-    setSettingsDraft(nextSettings);
-    setOcrWarning("设置已保存到 Supabase。OCR 现在使用云端代理，不会从浏览器直连百度。");
-    await load();
+    const parentPassword = settingsDraft.parentPassword?.trim();
+    if (!parentPassword) return setNotice("家长密码不能为空。");
+    if (!settingsDraft.childName.trim()) return setNotice("请填写孩子的称呼。");
+    const nextSettings = { ...settingsDraft, parentPassword, childName: settingsDraft.childName.trim(), baiduOcr: normalizeOcrSettings(settingsDraft.baiduOcr) };
+    try {
+      await updateCloudSettings(familyCode, nextSettings);
+      localStorage.setItem(ocrSettingsKey, JSON.stringify(nextSettings.baiduOcr));
+      setSettingsDraft(nextSettings);
+      setNotice("设置已保存");
+      await load();
+    } catch {
+      setNotice("设置保存失败，请检查网络后再试。");
+    }
   };
 
   const testOcrSettings = async () => {
@@ -997,7 +1060,9 @@ function App() {
     const nextCode = familyCodeDraft.trim();
     if (!nextCode) return;
     localStorage.setItem(familyCodeKey, nextCode);
-    setFamilyCode(nextCode);
+    if (nextCode === familyCode) return void load();
+    localStorage.removeItem(userRoleKey);
+    window.location.reload();
   };
 
   const recognizeImage = async (file: File) => {
@@ -1039,175 +1104,193 @@ function App() {
   };
 
   const addOcrDraft = async (draft: OcrDraftItem) => {
-    await addCloudTask(familyCode, {
-      ...emptyTask(),
-      id: crypto.randomUUID(),
-      category: draft.category,
-      assignmentType: draft.assignmentType ?? "课堂作业",
-      title: draft.title,
-      description: draft.description,
-      plannedMinutes: draft.plannedMinutes ?? 25,
-      rewardPoints: 1,
-      createdAt: nowIso(),
-    });
-    setOcrDrafts((items) => items.filter((item) => item !== draft));
-    await load();
+    if (savingTask) return;
+    if (!draft.title.trim()) return setOcrStatus("请填写作业名称。");
+    setSavingTask(true);
+    try {
+      await addCloudTask(familyCode, {
+        ...emptyTask(selectedTaskDate),
+        id: crypto.randomUUID(),
+        category: draft.category,
+        assignmentType: draft.assignmentType ?? "课堂作业",
+        title: draft.title.trim(),
+        description: draft.description,
+        plannedMinutes: draft.plannedMinutes ?? 25,
+        rewardPoints: 1,
+        createdAt: nowIso(),
+      });
+      setOcrDrafts((items) => items.filter((item) => item !== draft));
+      resetTaskFilters();
+      setNotice("作业已添加到 " + selectedTaskDate);
+      await load();
+    } catch {
+      setOcrStatus("添加失败，请检查网络后再试。");
+    } finally {
+      setSavingTask(false);
+    }
   };
 
   const updateOcrDraft = (draftId: string, changes: Partial<OcrDraftTask>) => {
     setOcrDrafts((items) => items.map((item) => (item.draftId === draftId ? { ...item, ...changes } : item)));
   };
 
-  if (!userRole) {
+  if (!state.settings) {
     return (
-      <main className="app-shell grid min-h-screen place-items-center p-4 text-slate-900" data-theme={theme}>
-        <section className="app-surface w-full max-w-xl rounded-[30px] p-6 shadow-soft">
-          <h1 className="text-3xl font-black">成长星球</h1>
-          <p className="mt-2 text-slate-600">请选择登录身份。学生可直接进入，家长用密码验证后管理科目和设置。</p>
-          <div className="mt-6 grid gap-3 sm:grid-cols-2">
-            <button className="primary-button" onClick={enterAsStudent}>
-              学生进入
-            </button>
-            <div className="grid gap-3">
-              <input className="input" placeholder="家长密码，初始 admin" type="password" value={parentCodeDraft} onChange={(event) => setParentCodeDraft(event.target.value)} />
-              <button className="secondary-button" onClick={enterAsParent}>
-                家长验证
-              </button>
-            </div>
-          </div>
-          {cloudStatus && <p className="mt-4 rounded-2xl bg-slate-50 p-4 font-bold text-slate-600">{cloudStatus}</p>}
-          <div className="mt-5 border-t-2 border-slate-100 pt-4">
-            <ThemePicker value={theme} onChange={setTheme} />
-          </div>
+      <main className="app-shell grid min-h-screen place-items-center p-5">
+        <section className="app-surface rounded-3xl p-8 text-center shadow-soft" role="status">
+          <Rocket className="mx-auto mb-4 text-[var(--theme-primary)]" size={38} />
+          <h1 className="text-2xl font-black">成长星球</h1>
+          {syncFailed && !isCloudBusy ? (
+            <>
+              <p className="my-4 text-slate-600">{cloudStatus}</p>
+              <button className="primary-button" onClick={() => void load()}><RefreshCw size={18} />重新同步</button>
+            </>
+          ) : <p className="mt-4 text-slate-600"><Loader2 className="mr-2 inline animate-spin" size={18} />正在获取学习计划…</p>}
         </section>
       </main>
     );
   }
 
+  const themes = <ThemePicker compact value={theme} onChange={setTheme} />;
+  if (!userRole) {
+    return <Welcome themes={themes} onStudent={enterAsStudent} onParent={enterAsParent} isDefaultPassword={(state.settings.parentPassword || "admin") === "admin"} />;
+  }
+
+  const outstanding = sortTasks(todayTasks.filter((task) => task.status !== "completed"), "status", subjects);
+  const unlocked = state.badges.filter((badge) => badge.unlocked).sort((a, b) => (b.unlockedAt ?? "").localeCompare(a.unlockedAt ?? ""));
+  const progress = (badge: Badge) => Math.max(0, badgeStats[badge.conditionType] ?? 0) / Math.max(1, badge.conditionValue);
+  const nextBadge = state.badges.filter((badge) => !badge.unlocked).sort((a, b) => progress(b) - progress(a))[0];
+  const featured = nextBadge ?? unlocked[0];
+  const BadgeIcon = featured ? getBadgeIcon(featured.icon) : Trophy;
+  const heroDate = parseLocalDate(currentDate);
+
   return (
     <main className="app-shell min-h-screen text-slate-900" data-theme={theme}>
-      <div className="mx-auto flex min-h-screen w-full max-w-7xl flex-col gap-5 px-4 py-4 xl:flex-row xl:px-6">
-        <aside className="app-sidebar rounded-[28px] p-3 shadow-soft xl:sticky xl:top-4 xl:h-[calc(100vh-2rem)] xl:w-56">
-          <div className="mb-4 flex items-center gap-3 px-3 py-2">
-            <div className="theme-logo grid size-12 place-items-center rounded-2xl text-white">
-              <Sparkles />
-            </div>
-            <div>
-              <p className="text-sm text-slate-500">学习打卡</p>
-              <h1 className="text-xl font-black">成长星球</h1>
-            </div>
-          </div>
-          <nav className="grid grid-cols-4 gap-2 xl:grid-cols-1">
-            {visibleTabs.map((tab) => {
-              const Icon = tab.icon;
-              return (
-                <button
-                  type="button"
-                  key={tab.id}
-                  className={`nav-button ${activeTab === tab.id ? "nav-button-active" : ""}`}
-                  onPointerDown={(event) => {
-                    if (event.button !== 0) return;
-                    event.preventDefault();
-                    setActiveTab(tab.id);
-                  }}
-                  onClick={() => setActiveTab(tab.id)}
-                >
-                  <Icon size={22} />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
+      {notice && <button role="status" className="app-notice" onClick={() => setNotice("")}>{notice}<X size={16} /></button>}
+      {restoring && <div className="fixed inset-0 z-[90] grid place-items-center bg-slate-950/60 text-lg font-bold text-white" role="status">正在恢复备份，请勿关闭页面…</div>}
+      <div className="study-space" inert={!!(restoring || focusTask || taskToDelete || taskStartConflict || repeatTaskAction)}>
+        <header className="app-sidebar site-bar shadow-soft">
+          <h1><span className="theme-logo"><Rocket size={24} /></span>成长星球</h1>
+          <nav aria-label="主导航">
+            {visibleTabs.map(({ id, icon: Icon, label }) => (
+              <button key={id} className={activeTab === id ? "nav-button nav-button-active" : "nav-button"}
+                aria-current={activeTab === id ? "page" : undefined} onClick={() => setActiveTab(id)}>
+                <Icon size={20} />
+                <span>{label}</span>
+              </button>
+            ))}
           </nav>
-          <div className="mt-3 border-t-2 border-slate-100 pt-3">
-            <ThemePicker compact value={theme} onChange={setTheme} />
+          <div className="site-tools">
+            {themes}
+            <button className="role-button" onClick={switchRole} title="切换身份">
+              <GraduationCap size={19} />{userRole === "parent" ? "家长" : "学生"}<span> · 切换</span>
+            </button>
           </div>
-          <button className="theme-secondary-surface mt-3 w-full rounded-2xl px-3 py-2 text-sm font-black text-slate-600" onClick={switchRole}>
-            {userRole === "parent" ? "家长" : "学生"} · 切换身份
-          </button>
-        </aside>
-
-        <section className="flex-1 pb-10">
+        </header>
+        <section className="min-w-0 pb-10">
+          {syncFailed && (
+            <div className="sync-error" role="alert">
+              <span>{cloudStatus}当前显示的是上次同步的数据。</span>
+              <button disabled={isCloudBusy} onClick={() => void load()}>重新同步</button>
+            </div>
+          )}
           {activeTab === "dashboard" && (
-            <div className="space-y-5">
-              <Header title={`${state.settings?.childName ?? "小朋友"}，今天也很棒`} subtitle="完成一个小目标，就离好习惯近一点。" />
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <Metric title="今日学习" value={`${studyMinutesToday}`} suffix="分钟" tone="blue" />
-                <Metric title="今日任务" value={`${completedToday.length}/${todayTasks.length}`} suffix="个" tone="green" />
-                <Metric title="完成率" value={`${completionRate}`} suffix="%" tone="yellow" />
-                <Metric title="当前积分" value={`${state.points}`} suffix="分" tone="purple" />
-              </div>
-              <div className="grid gap-5 xl:grid-cols-[1.35fr_0.65fr]">
-                <Panel title="最近成绩趋势">
-                  {scoreTrendPoints.length > 0 ? (
-                    <>
-                      <div className="score-trend-summary">
-                        <div>
-                          <span>最近一次</span>
-                          <strong>{latestScorePoint.score}<small>分</small></strong>
-                          <em>{latestScorePoint.subject} · {latestScorePoint.examName}</em>
-                        </div>
-                        <div className={`score-trend-delta ${scoreTrendDelta !== null && scoreTrendDelta > 0 ? "score-trend-up" : scoreTrendDelta !== null && scoreTrendDelta < 0 ? "score-trend-down" : ""}`}>
-                          {scoreTrendDelta === null ? `${latestScorePoint.subject}的第一条趋势` : scoreTrendDelta === 0 ? "与同科上次持平" : `比同科上次 ${scoreTrendDelta > 0 ? "+" : ""}${scoreTrendDelta} 分`}
-                        </div>
-                      </div>
-                      <ChartBox className="score-trend-chart">
-                        <ResponsiveContainer minWidth={0} initialDimension={{ width: 800, height: 240 }}>
-                          <LineChart data={scoreTrendRows} margin={{ top: 18, right: 18, bottom: 4, left: 8 }}>
-                            <CartesianGrid strokeDasharray="4 4" vertical={false} stroke="#dbe3f0" />
-                            <XAxis dataKey="label" tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={44} tickMargin={8} />
-                            <YAxis domain={scoreTrendDomain} ticks={getScoreTrendTicks(scoreTrendDomain)} tickLine={false} axisLine={false} width={46} tickMargin={6} />
-                            <ReferenceLine y={80} stroke="#94a3b8" strokeDasharray="5 5" />
-                            <Tooltip
-                              formatter={(value, name) => [`${value} 分`, name]}
-                              labelFormatter={(label) => `${label}`}
-                            />
-                            {visibleSubjects.filter((subject) => scoreTrendPoints.some((point) => point.subject === subject.name)).map((subject) => (
-                              <Line
-                                key={subject.id}
-                                dataKey={subject.name}
-                                name={subject.name}
-                                stroke={subject.color}
-                                strokeWidth={4}
-                                type="monotone"
-                                connectNulls
-                                dot={{ r: 5, fill: "white", stroke: subject.color, strokeWidth: 3 }}
-                                activeDot={{ r: 7, fill: "white", stroke: subject.color, strokeWidth: 4 }}
-                              />
-                            ))}
-                          </LineChart>
-                        </ResponsiveContainer>
-                      </ChartBox>
-                      <div className="score-subject-legend" aria-label="成绩科目颜色">
-                        {visibleSubjects.filter((subject) => scoreTrendPoints.some((item) => item.subject === subject.name)).map((subject) => (
-                          <span key={subject.id}><i style={{ backgroundColor: subject.color }} />{subject.name}</span>
-                        ))}
-                      </div>
-                    </>
-                  ) : <EmptyText text="还没有可显示的成绩，记录第一场考试后就能看到趋势。" />}
-                </Panel>
-                <Panel title="最近勋章">
-                  <div className="grid gap-3">
-                    {state.badges.filter((badge) => badge.unlocked).slice(0, 4).map((badge) => (
-                      <div className="flex items-center gap-3 rounded-2xl bg-yellow-50 p-3" key={badge.id}>
-                        <Medal className="text-yellow-600" />
-                        <div>
-                          <p className="font-bold">{badge.name}</p>
-                          <p className="text-sm text-slate-500">{badge.description}</p>
-                        </div>
-                      </div>
-                    ))}
-                    {state.badges.every((badge) => !badge.unlocked) && <EmptyText text="完成第一个任务就会点亮勋章。" />}
+            <div className="home-grid">
+              <header className="day-hero">
+                <div className="hero-copy">
+                  <p><CalendarCheck size={17} />{heroDate.getMonth() + 1} 月 {heroDate.getDate()} 日 · {getChineseWeekday(currentDate)}</p>
+                  <h2>{state.settings.childName || "小朋友"}，{!todayTasks.length ? "今天想学点什么？" : outstanding.length ? <>还有 <strong>{outstanding.length}</strong> 项作业</> : "今天的作业都完成啦！"}</h2>
+                  <div className="hero-totals">
+                    <span><CheckCircle2 />已完成 <b>{completedToday.length}/{todayTasks.length}</b></span>
+                    <span><Clock />已学 <b>{studyMinutesToday}</b> 分钟</span>
+                    <button onClick={() => setActiveTab("rewards")}><Star />积分 <b>{state.points}</b><ChevronRight /></button>
                   </div>
-                </Panel>
-              </div>
+                  <div className="hero-track" role="progressbar" aria-label="今日完成率" aria-valuenow={completionRate}>
+                    <i style={{ width: completionRate + "%" }} />
+                  </div>
+                </div>
+                <PlanetScene className="hero-planet" />
+              </header>
+              <section className="home-card app-panel shadow-soft">
+                <div className="home-heading">
+                  <h2><BookOpen size={22} />今日作业</h2>
+                  <button onClick={() => showPlans()}>全部计划<ChevronRight size={17} /></button>
+                </div>
+                {outstanding.slice(0, 3).map((task) => {
+                  const color = getSubjectColor(subjects, task.category);
+                  const running = task.status === "running";
+                  return (
+                    <div key={task.id} className="today-line">
+                      <span className="today-subject" style={{ "--subject": color } as React.CSSProperties}>{task.category}</span>
+                      <div>
+                        <h3>{task.title}</h3>
+                        <p>{running ? <><LiveClock task={task} /> · </> : task.status === "paused" ? "已暂停 · " : ""}
+                          计划 {getTaskPlannedMinutesForDate(task, currentDate)} 分钟
+                        </p>
+                      </div>
+                      <button className={running ? "secondary-button" : "primary-button"} disabled={busyTaskId !== null}
+                        onClick={() => running ? setFocusTaskId(task.id) : void startTask(task)}>
+                        {running ? <Timer size={18} /> : <Play size={16} fill="currentColor" />}
+                        {running ? "专注" : task.status === "paused" ? "继续" : "开始"}
+                      </button>
+                    </div>
+                  );
+                })}
+                {!outstanding.length && (
+                  <div className="home-empty">
+                    <CheckCircle2 size={32} />
+                    <p>{todayTasks.length ? "全部完成，休息一下吧！" : "今天还没有安排作业。"}</p>
+                    <button className="secondary-button" onClick={() => showPlans(true)}><Plus size={18} />添加作业</button>
+                  </div>
+                )}
+                {outstanding.length > 3 && <button className="more-tasks" onClick={() => showPlans()}>还有 {outstanding.length - 3} 项待完成<ChevronRight size={16} /></button>}
+              </section>
+              <section className="home-card badge-goal app-panel shadow-soft">
+                <div className="home-heading">
+                  <h2><Medal size={22} />{nextBadge ? "下一枚勋章" : "我的勋章"}</h2>
+                  <button onClick={() => setActiveTab("badges")}>全部勋章<ChevronRight size={17} /></button>
+                </div>
+                {featured ? (
+                  <div className="goal-content">
+                    <div className="goal-intro">
+                      <span><BadgeIcon size={32} /></span>
+                      <div>
+                        <h3>{featured.name}</h3>
+                        <p>{featured.unlocked ? "已解锁全部勋章" : "解锁奖励 +" + getBadgeRewardPoints(featured) + " 积分"}</p>
+                      </div>
+                    </div>
+                    <div className="goal-progress">
+                      <span>{getBadgeConditionLabel(featured.conditionType)}</span>
+                      <b>{featured.unlocked ? "已达成" : (badgeStats[featured.conditionType] ?? 0) + " / " + featured.conditionValue}</b>
+                    </div>
+                    <div className="hero-track"><i style={{ width: (featured.unlocked ? 100 : Math.min(100, progress(featured) * 100)) + "%" }} /></div>
+                  </div>
+                ) : <p className="home-empty">还没有勋章，请家长设置一个小目标。</p>}
+              </section>
+              <ScoreTrend exams={state.exams} subjects={visibleSubjects} />
             </div>
           )}
 
           {activeTab === "tasks" && (
             <div className="space-y-5">
-              <Header title="学习计划" subtitle="少输入，多点击，任务完成马上得积分。" />
+              <div className="plan-heading">
+                <h2>学习计划</h2>
+                <div>
+                  <button className="secondary-button" aria-expanded={taskForm === "ocr"} onClick={() => setTaskForm(taskForm === "ocr" ? null : "ocr")}>
+                    <Camera size={20} />{taskForm === "ocr" ? "收起录入" : "拍照录入"}
+                  </button>
+                  <button className="primary-button" aria-expanded={taskForm === "manual"} onClick={() => {
+                    if (!editingTaskId && !taskDraft.title) setTaskDraft({ ...taskDraft, startDate: selectedTaskDate });
+                    setTaskForm(taskForm === "manual" ? null : "manual");
+                  }}>
+                    {taskForm === "manual" ? <X size={20} /> : <Plus size={20} />}
+                    {taskForm === "manual" ? "收起表单" : editingTaskId ? "继续修改" : "添加作业"}
+                  </button>
+                </div>
+              </div>
+              {taskForm === "manual" && (
               <div className={`task-editor-target ${editingTaskId ? "task-editor-active" : ""}`} ref={taskEditorRef}>
-              <Panel title={editingTaskId ? "修改作业" : "添加任务"}>
+              <Panel title={editingTaskId ? "修改作业" : "添加作业"}>
                 {editingTaskId && (
                   <div className="task-edit-notice">
                     <Pencil size={20} />
@@ -1287,18 +1370,21 @@ function App() {
                   </div>
                 )}
                 <div className="mt-3 flex flex-wrap gap-3">
-                  <button className="primary-button" onClick={addTask}>
+                  {taskFormError && <p className="w-full font-bold text-red-700" role="alert">{taskFormError}</p>}
+                  <button className="primary-button" disabled={savingTask} onClick={addTask}>
                     {editingTaskId ? <Save size={20} /> : <Plus size={20} />} {editingTaskId ? "保存设置" : "添加"}
                   </button>
                   {editingTaskId && (
-                    <button className="secondary-button" onClick={cancelTaskEdit}>
+                    <button className="secondary-button" disabled={savingTask} onClick={cancelTaskEdit}>
                       取消
                     </button>
                   )}
                 </div>
               </Panel>
               </div>
-              <Panel title="OCR 识别作业">
+              )}
+              {taskForm === "ocr" && (
+              <Panel title={"拍照或粘贴作业 · " + selectedTaskDate}>
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center gap-3">
                     <label className="secondary-button cursor-pointer">
@@ -1336,7 +1422,7 @@ function App() {
                             <input className="input" value={draft.title} onChange={(event) => updateOcrDraft(draft.draftId, { title: event.target.value })} />
                             <NumberInput value={draft.plannedMinutes ?? 25} suffix="分钟" onChange={(value) => updateOcrDraft(draft.draftId, { plannedMinutes: value })} />
                           </div>
-                          <button className="primary-button" onClick={() => addOcrDraft(draft)}>
+                          <button className="primary-button" disabled={savingTask} onClick={() => addOcrDraft(draft)}>
                             <Plus size={20} /> 添加
                           </button>
                           <button className="danger-button" onClick={() => setOcrDrafts((items) => items.filter((_, itemIndex) => itemIndex !== index))}>
@@ -1348,26 +1434,29 @@ function App() {
                   )}
                 </div>
               </Panel>
-              <Panel title="历史作业查询">
-                <div className="grid gap-3 lg:grid-cols-[1fr_180px_180px]">
+              )}
+              <section className="app-panel plan-board shadow-soft">
+                <div className="plan-date">
                   <label className="input flex items-center gap-3">
-                    <span className="shrink-0 text-sm text-slate-500">查询日期</span>
-                    <input className="w-full bg-transparent outline-none" type="date" value={selectedTaskDate} onChange={(event) => setSelectedTaskDate(event.target.value)} />
+                    <input aria-label="查看日期" className="min-w-0 bg-transparent outline-none" type="date" value={selectedTaskDate} onChange={(event) => setSelectedTaskDate(event.target.value || today())} />
                   </label>
-                  <button className="secondary-button" onClick={() => setSelectedTaskDate(today())}>
-                    今天
-                  </button>
-                  <button className={hideCompletedTasks ? "primary-button" : "secondary-button"} onClick={() => setHideCompletedTasks((value) => !value)}>
+                  <button className="secondary-button" onClick={() => setSelectedTaskDate(today())}>今天</button>
+                  <button className={hideCompletedTasks ? "primary-button" : "secondary-button"} aria-pressed={hideCompletedTasks} onClick={() => {
+                    if (!hideCompletedTasks && taskStatusFilter === "completed") setTaskStatusFilter("全部状态");
+                    setHideCompletedTasks(!hideCompletedTasks);
+                  }}>
                     {hideCompletedTasks ? "显示已完成" : "隐藏已完成"}
                   </button>
                 </div>
-                <div className="mt-3 flex flex-wrap gap-2">
+                <div className="week-strip">
                   {weekDays.map((day) => (
-                    <button className={day.date === selectedTaskDate ? "primary-button" : "secondary-button"} key={day.date} onClick={() => setSelectedTaskDate(day.date)}>
-                      {day.label}
+                    <button aria-pressed={day.date === selectedTaskDate} aria-label={day.date} key={day.date} onClick={() => setSelectedTaskDate(day.date)}>
+                      {day.date === currentDate ? "今天" : day.label}<strong>{Number(day.date.slice(-2))}</strong>
                     </button>
                   ))}
                 </div>
+                <details className="plan-filters">
+                  <summary>筛选和排序 · 已完成 {selectedDateCompleted} / {filteredTasks.length} 项</summary>
                 <div className="mt-3 grid gap-3 md:grid-cols-4">
                   <select className="input" value={taskSubjectFilter} onChange={(event) => setTaskSubjectFilter(event.target.value)}>
                     <option>全部学科</option>
@@ -1381,7 +1470,10 @@ function App() {
                       <option key={type}>{type}</option>
                     ))}
                   </select>
-                  <select className="input" value={taskStatusFilter} onChange={(event) => setTaskStatusFilter(event.target.value)}>
+                  <select className="input" value={taskStatusFilter} onChange={(event) => {
+                    setTaskStatusFilter(event.target.value);
+                    if (event.target.value === "completed") setHideCompletedTasks(false);
+                  }}>
                     <option>全部状态</option>
                     <option value="pending">未开始</option>
                     <option value="running">进行中</option>
@@ -1397,10 +1489,9 @@ function App() {
                     <option value="status">按完成状态</option>
                   </select>
                 </div>
-                <p className="mt-3 rounded-2xl bg-slate-50 p-4 font-bold text-slate-600">
-                  {selectedTaskDate} 有 {filteredTasks.length} 个作业，已完成 {selectedDateCompleted} 个。跨日作业会显示在开始日期到完成日期之间的每一天。
-                </p>
-              </Panel>
+                  <button className="more-tasks" onClick={resetTaskFilters}>清除筛选</button>
+                </details>
+              </section>
               <div className="grid gap-4">
                 {filteredTasks.map((task) => (
                   <article className={`task-card ${task.status === "completed" ? "task-done" : ""}`} key={task.id}>
@@ -1415,10 +1506,13 @@ function App() {
                         <span className="pill status-pending">{task.assignmentType ?? "课外作业"}</span>
                         {isRepeatRelatedTask(task, state.tasks) && <span className="pill status-running">重复 · {getRepeatCycleLabel(task, state.tasks)}</span>}
                       </div>
-                      <h3 className="mt-3 text-2xl font-black">{task.title}</h3>
+                      <h3 className="mt-3 break-words text-xl font-black">{task.title}</h3>
+                      {task.description && <p className="mt-1 whitespace-pre-wrap break-words text-slate-600">{task.description}</p>}
                       <p className="mt-2 text-slate-600">
-                        计划 {getTaskPlannedMinutesForDate(task, selectedTaskDate)} 分钟 · 已学 {getTaskElapsedMinutes(task)} 分钟
-                        {task.autoComplete ? ` · 按时 ${task.rewardPoints} 分 · 逾期 ${task.overduePoints} 分 · 未完成 -${task.penaltyPoints} 分` : ""}
+                        计划 {getTaskPlannedMinutesForDate(task, selectedTaskDate)} 分钟 · 已学 {task.status === "running" ? <LiveClock task={task} /> : getTaskElapsedMinutes(task) + " 分钟"}
+                        {task.autoComplete && task.rewardPoints !== 0 && " · 按时 " + task.rewardPoints + " 分"}
+                        {task.autoComplete && task.overduePoints !== 0 && " · 逾期 " + task.overduePoints + " 分"}
+                        {task.autoComplete && task.penaltyPoints > 0 && " · 未完成扣 " + task.penaltyPoints + " 分"}
                       </p>
                       <p className="mt-1 text-sm font-bold text-slate-500">
                         开始日期 {task.startDate}
@@ -1429,19 +1523,19 @@ function App() {
                     <div className="flex flex-wrap gap-2">
                       {task.status !== "completed" && (
                         <>
-                          <button className={task.status === "running" ? "primary-button" : "secondary-button"} disabled={busyTaskId === task.id || task.status === "running"} onClick={() => startTask(task)}>
+                          <button className={task.status === "running" ? "primary-button" : "secondary-button"} disabled={busyTaskId !== null || task.status === "running"} onClick={() => startTask(task)}>
                             {busyTaskId === task.id ? <Loader2 className="animate-spin" size={20} /> : <Clock size={20} />}
                             {task.status === "paused" ? "继续" : task.status === "running" ? "已开始" : "开始"}
                           </button>
                           {task.status === "running" && (
-                            <button className="secondary-button" disabled={busyTaskId === task.id} onClick={() => pauseTask(task)}>
+                            <button className="secondary-button" disabled={busyTaskId !== null} onClick={() => pauseTask(task)}>
                               {busyTaskId === task.id ? <Loader2 className="animate-spin" size={20} /> : <Clock size={20} />} 暂停
                             </button>
                           )}
-                          <button className="secondary-button" onClick={() => setFocusTask(task)}>
+                          <button className="secondary-button" onClick={() => setFocusTaskId(task.id)}>
                             <Target size={20} /> 专注
                           </button>
-                          <button className="success-button" disabled={busyTaskId === task.id} onClick={() => completeTask(task)}>
+                          <button className="success-button" disabled={busyTaskId !== null} onClick={() => completeTask(task)}>
                             {busyTaskId === task.id ? <Loader2 className="animate-spin" size={20} /> : <CheckCircle2 size={20} />} 完成
                           </button>
                         </>
@@ -1450,7 +1544,7 @@ function App() {
                         <Pencil size={18} /> 修改
                       </button>
                       <span className="task-delete-zone">
-                        <button className="icon-button task-delete-button" disabled={busyTaskId === task.id} onClick={() => requestDeleteTask(task)} aria-label="删除任务" title="删除任务">
+                        <button className="icon-button task-delete-button" disabled={busyTaskId !== null} onClick={() => requestDeleteTask(task)} aria-label="删除任务" title="删除任务">
                           {busyTaskId === task.id ? <Loader2 className="animate-spin" size={20} /> : <Trash2 size={20} />}
                         </button>
                       </span>
@@ -1573,7 +1667,7 @@ function App() {
               <Header title="学习统计" subtitle="用图表看见时间、完成率和科目分布。" />
               <Panel title="统计范围">
                 <div className="stats-controls">
-                  <input className="input" type="date" value={statsDate} onChange={(event) => setStatsDate(event.target.value)} />
+                  <input className="input" type="date" value={statsDate} onChange={(event) => setStatsDate(event.target.value || today())} />
                   <div className="segmented-control">
                     {[
                       ["day", "当天"],
@@ -1788,7 +1882,7 @@ function App() {
                       <RewardIcon size={32} />
                       <h3>{reward.title}</h3>
                       <p>{reward.description ?? "完成学习任务后兑换"}</p>
-                      <button className="primary-button" disabled={!reward.enabled || state.points < reward.pointsCost} onClick={() => redeemReward(reward)}>
+                      <button className="primary-button" disabled={posting || syncFailed || !reward.enabled || state.points < reward.pointsCost} onClick={() => redeemReward(reward)}>
                         {reward.pointsCost} 分兑换
                       </button>
                       {userRole === "parent" && (
@@ -1830,7 +1924,7 @@ function App() {
                   <div className="ledger-form">
                     <input className="input" placeholder="积分条目内容" value={ledgerDraft.reason} onChange={(event) => setLedgerDraft({ ...ledgerDraft, reason: event.target.value })} />
                     <input className="input" type="number" aria-label="积分，可以是负数" placeholder="积分，可以是负数" value={ledgerDraft.points} onChange={(event) => setLedgerDraft({ ...ledgerDraft, points: Number(event.target.value) })} />
-                    <button className="primary-button" onClick={saveManualLedger}>
+                    <button className="primary-button" disabled={posting || syncFailed} onClick={saveManualLedger}>
                       <Plus size={20} /> 添加
                     </button>
                   </div>
@@ -1908,7 +2002,7 @@ function App() {
               </Panel>
               <Panel title="家庭数据源">
                 <div className="space-y-4">
-                  <p className="rounded-2xl bg-blue-50 p-4 text-blue-900">
+                  <p className="rounded-2xl theme-secondary-surface p-4">
                     当前数据直接保存在 Supabase。不同设备输入同一个家庭同步码，就会读取同一份学习数据。
                   </p>
                   <div className="grid gap-3 lg:grid-cols-[1fr_140px]">
@@ -1920,10 +2014,11 @@ function App() {
                   <div className="grid gap-3 lg:grid-cols-[1fr_140px]">
                     <input
                       className="input"
+                      autoComplete="new-password"
                       placeholder="家长密码"
                       type="password"
                       value={settingsDraft.parentPassword ?? "admin"}
-                      onChange={(event) => setSettingsDraft({ ...settingsDraft, parentPassword: event.target.value || "admin" })}
+                      onChange={(event) => setSettingsDraft({ ...settingsDraft, parentPassword: event.target.value })}
                     />
                     <button className="secondary-button" onClick={saveSettings}>
                       保存密码
@@ -1932,11 +2027,15 @@ function App() {
                   <div className="grid gap-3 lg:grid-cols-[1fr_140px]">
                     <label className="input flex items-center gap-3">
                       <span className="shrink-0 text-sm text-slate-500">成就统计从</span>
-                      <input className="w-full bg-transparent outline-none" type="date" value={settingsDraft.badgeStartDate ?? today()} onChange={(event) => setSettingsDraft({ ...settingsDraft, badgeStartDate: event.target.value })} />
+                      <input className="w-full bg-transparent outline-none" type="date" value={settingsDraft.badgeStartDate ?? today()} onChange={(event) => setSettingsDraft({ ...settingsDraft, badgeStartDate: event.target.value || today() })} />
                     </label>
                     <button className="secondary-button" onClick={saveSettings}>
                       保存日期
                     </button>
+                  </div>
+                  <div className="grid gap-3 lg:grid-cols-[1fr_140px]">
+                    <input className="input" aria-label="孩子的称呼" placeholder="孩子的称呼" maxLength={20} value={settingsDraft.childName} onChange={(event) => setSettingsDraft({ ...settingsDraft, childName: event.target.value })} />
+                    <button className="secondary-button" onClick={saveSettings}>保存称呼</button>
                   </div>
                   <p className="rounded-2xl bg-slate-50 p-4 font-bold text-slate-700">
                     {isCloudBusy && <Loader2 className="mr-2 inline animate-spin" size={18} />}
@@ -1945,17 +2044,26 @@ function App() {
                 </div>
               </Panel>
               <Panel title="数据备份">
+                <p className="mb-3 text-sm text-slate-600">备份含家长密码和学习记录，请妥善保管。覆盖前请先导出现有数据。</p>
                 <div className="flex flex-wrap gap-3">
                   <button className="primary-button" onClick={downloadBackup}>
                     <Download size={20} /> 导出 JSON
                   </button>
                   <label className="secondary-button cursor-pointer">
                     <Upload size={20} /> 合并导入
-                    <input className="hidden" type="file" accept="application/json" onChange={(event) => event.target.files?.[0] && void importBackup(event.target.files[0], "merge")} />
+                    <input className="hidden" type="file" accept="application/json" disabled={restoring || isCloudBusy} onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      event.target.value = "";
+                      if (file) void importBackup(file, "merge");
+                    }} />
                   </label>
                   <label className="danger-button cursor-pointer">
                     <RotateCcw size={20} /> 覆盖导入
-                    <input className="hidden" type="file" accept="application/json" onChange={(event) => event.target.files?.[0] && void importBackup(event.target.files[0], "overwrite")} />
+                    <input className="hidden" type="file" accept="application/json" disabled={restoring || isCloudBusy} onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      event.target.value = "";
+                      if (file) void importBackup(file, "overwrite");
+                    }} />
                   </label>
                 </div>
               </Panel>
@@ -1978,7 +2086,7 @@ function App() {
                       测试 OCR 配置
                     </button>
                   </div>
-                  {ocrWarning && <p className="rounded-2xl bg-blue-50 p-4 text-blue-900">{ocrWarning}</p>}
+                  {ocrWarning && <p className="rounded-2xl theme-secondary-surface p-4">{ocrWarning}</p>}
                 </div>
               </Panel>
             </div>
@@ -2011,7 +2119,7 @@ function App() {
       {repeatTaskAction && (
         <div className="fixed inset-0 z-[60] grid place-items-center bg-blue-950/70 p-4">
           <section className="w-full max-w-lg rounded-[28px] bg-white p-6 shadow-soft">
-            <div className="mx-auto grid size-14 place-items-center rounded-2xl bg-blue-50 text-blue-600">
+            <div className="mx-auto grid size-14 place-items-center rounded-2xl theme-secondary-surface">
               {repeatTaskAction.action === "edit" ? <Pencil size={28} /> : <Trash2 size={28} />}
             </div>
             <h2 className="mt-4 text-center text-2xl font-black">{repeatTaskAction.action === "edit" ? "修改重复作业" : "删除重复作业"}</h2>
@@ -2048,7 +2156,7 @@ function App() {
       {taskStartConflict && (
         <div className="fixed inset-0 z-[60] grid place-items-center bg-blue-950/70 p-4">
           <section className="w-full max-w-lg rounded-[28px] bg-white p-6 shadow-soft">
-            <div className="mx-auto grid size-14 place-items-center rounded-2xl bg-blue-50 text-blue-600">
+            <div className="mx-auto grid size-14 place-items-center rounded-2xl theme-secondary-surface">
               <Clock size={28} />
             </div>
             <h2 className="mt-4 text-center text-2xl font-black">已有作业正在进行</h2>
@@ -2056,69 +2164,62 @@ function App() {
               是否暂停「{taskStartConflict.runningTask.title}」作业，并开始「{taskStartConflict.nextTask.title}」？
             </p>
             <div className="mt-5 grid gap-3 sm:grid-cols-2">
-              <button className="secondary-button justify-center" disabled={busyTaskId === taskStartConflict.runningTask.id} onClick={() => setTaskStartConflict(null)}>
+              <button className="secondary-button justify-center" disabled={busyTaskId !== null} onClick={() => setTaskStartConflict(null)}>
                 取消
               </button>
-              <button className="primary-button justify-center" disabled={busyTaskId === taskStartConflict.runningTask.id} onClick={confirmStartAfterPause}>
-                {busyTaskId === taskStartConflict.runningTask.id ? <Loader2 className="animate-spin" size={20} /> : <Clock size={20} />}
-                {busyTaskId === taskStartConflict.runningTask.id ? "正在切换" : "暂停并开始"}
+              <button className="primary-button justify-center" disabled={busyTaskId !== null} onClick={() => runTaskAction(taskStartConflict.nextTask, "start", taskStartConflict.runningTask)}>
+                {busyTaskId !== null ? <Loader2 className="animate-spin" size={20} /> : <Clock size={20} />}
+                {busyTaskId !== null ? "正在切换" : "暂停并开始"}
               </button>
             </div>
           </section>
         </div>
       )}
       {focusTask && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-blue-950/70 p-4">
-          <section className="w-full max-w-2xl rounded-[32px] bg-white p-6 text-center shadow-soft">
-            <p className="font-black text-blue-600">{focusTask.category}</p>
-            <h2 className="mt-3 text-3xl font-black sm:text-5xl">{focusTask.title}</h2>
-            <div className="mx-auto mt-6 grid size-52 place-items-center rounded-full bg-blue-50">
-              <div>
-                <p className="text-6xl font-black text-blue-600">{getTaskElapsedMinutes(focusTask)}</p>
-                <p className="mt-1 font-bold text-slate-500">分钟</p>
-              </div>
-            </div>
-            <p className="mt-4 text-lg font-bold text-slate-600">计划 {focusTask.plannedMinutes ?? 0} 分钟 · 按时完成 +1 分</p>
-            <div className="mt-6 flex flex-wrap justify-center gap-3">
-              {focusTask.status !== "running" && (
-                <button
-                  className="secondary-button"
-                  onClick={async () => {
-                    const started = await startTask(focusTask);
-                    if (started) setFocusTask({ ...focusTask, status: "running", startTime: nowIso() });
-                  }}
-                >
-                  <Clock size={20} /> {focusTask.status === "paused" ? "继续专注" : "开始专注"}
+        <div className="fixed inset-0 z-50 grid place-items-center overflow-auto bg-slate-950/60 p-4">
+          <section className="focus-card shadow-soft" inert={!!taskStartConflict} role="dialog" aria-modal="true" aria-labelledby="focus-title">
+            <button autoFocus className="focus-close" aria-label="收起专注窗口" onClick={() => setFocusTaskId(null)}><X size={20} />收起</button>
+            <p>{focusTask.category} · {getTaskStatusLabel(focusTask.status)}</p>
+            <h2 id="focus-title">{focusTask.title}</h2>
+            {focusTask.description && <div className="mt-2 whitespace-pre-wrap text-slate-600">{focusTask.description}</div>}
+            <LiveClock task={focusTask} dial />
+            <p>计划 {focusTask.plannedMinutes ?? 0} 分钟
+              {focusTask.autoComplete && " · 完成积分 " + (completionPoints(focusTask, today()) > 0 ? "+" : "") + completionPoints(focusTask, today())}
+            </p>
+            <div className="mt-5 grid grid-cols-2 gap-3">
+              {focusTask.status === "running" ? (
+                <button className="secondary-button" disabled={!!busyTaskId} onClick={() => pauseTask(focusTask)}><Pause size={18} />暂停</button>
+              ) : (
+                <button className="primary-button" disabled={!!busyTaskId} onClick={() => startTask(focusTask)}>
+                  <Play size={18} />{focusTask.status === "paused" ? "继续" : "开始"}
                 </button>
               )}
-              {focusTask.status === "running" && (
-                <button
-                  className="secondary-button"
-                  onClick={async () => {
-                    await pauseTask(focusTask);
-                    setFocusTask({ ...focusTask, status: "paused", actualMinutes: getTaskElapsedMinutes(focusTask), startTime: undefined });
-                  }}
-                >
-                  <Clock size={20} /> 暂停
-                </button>
-              )}
-              <button
-                className="success-button"
-                onClick={async () => {
-                  await completeTask(focusTask);
-                  setFocusTask(null);
-                }}
-              >
-                <CheckCircle2 size={20} /> 完成任务
-              </button>
-              <button className="danger-button" onClick={() => setFocusTask(null)}>
-                退出
+              <button className="success-button" disabled={!!busyTaskId} onClick={() => completeTask(focusTask)}>
+                <CheckCircle2 size={20} />完成
               </button>
             </div>
           </section>
         </div>
       )}
     </main>
+  );
+}
+
+function LiveClock({ task, dial = false }: { task: Task; dial?: boolean }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (task.status !== "running") return;
+    const timer = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [task.status]);
+  const seconds = elapsedSeconds(task);
+  const clock = <span role="timer" className="tabular-nums">{formatClock(seconds)}</span>;
+  if (!dial) return clock;
+  const ratio = Math.min(1, seconds / (60 * Math.max(1, task.plannedMinutes ?? 0)));
+  return (
+    <div className="clock-ring" style={{ "--progress": ratio * 360 + "deg" } as React.CSSProperties}>
+      {clock}
+    </div>
   );
 }
 
@@ -2194,18 +2295,6 @@ function ThemePicker({ value, onChange, compact = false, expanded = false }: { v
     </div>
   );
 }
-
-type ScoreTrendPoint = {
-  id: string;
-  date: string;
-  label: string;
-  subject: string;
-  examName: string;
-  score: number;
-  color: string;
-};
-
-type ScoreTrendRow = { date: string; label: string } & Record<string, string | number>;
 
 type StudyTimelineEntry = {
   id: string;
@@ -2432,16 +2521,6 @@ function normalizeTaskPoints<T extends Pick<Task, "autoComplete" | "rewardPoints
   return { ...task, rewardPoints: 0, penaltyPoints: 0, overduePoints: 0 };
 }
 
-function toEditableTaskPatch(task: Task) {
-  return {
-    ...task,
-    endDate: task.endDate ?? null,
-    startTime: task.startTime ?? null,
-    endTime: task.endTime ?? null,
-    repeatDays: task.repeatDays ?? null,
-  };
-}
-
 function filterLedger(ledger: PointLedger[], range: LedgerRange, customFrom: string, customTo: string) {
   const sorted = [...ledger].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   if (range === "all") return sorted;
@@ -2454,20 +2533,6 @@ function filterLedger(ledger: PointLedger[], range: LedgerRange, customFrom: str
     const date = getLocalDateFromIso(row.createdAt);
     return start <= date && date <= end;
   });
-}
-
-function getTaskElapsedMinutes(task: Task) {
-  if (task.status === "running" && task.startTime) {
-    return (task.actualMinutes ?? 0) + getTaskRunMinutes(task);
-  }
-  return task.actualMinutes ?? 0;
-}
-
-function getTaskActualMinutesOnComplete(task: Task) {
-  if (task.status !== "running" || !task.startTime) return task.actualMinutes ?? 0;
-  const runningDate = getLocalDateFromIso(task.startTime);
-  const elapsed = runningDate < today() ? getTaskRunMinutesUntilEndOfStartDay(task) : getTaskRunMinutes(task);
-  return (task.actualMinutes ?? 0) + elapsed;
 }
 
 function getTaskMinutesForDate(task: Task, date: string) {
@@ -2483,8 +2548,8 @@ function getTaskMinutesForDate(task: Task, date: string) {
 function getTaskPlannedMinutesForDate(task: Task, date: string) {
   const plannedMinutes = task.plannedMinutes ?? 0;
   if (!isMultiDaySingleTask(task)) return task.startDate === date ? plannedMinutes : 0;
-  if (getTaskEffectivePlanDate(task) !== date) return 0;
   if (task.dailyPlans?.[date] !== undefined) return task.dailyPlans[date];
+  if (getTaskEffectivePlanDate(task) !== date) return 0;
   if (task.status === "completed") return plannedMinutes;
   return Math.max(0, plannedMinutes - (task.actualMinutes ?? 0));
 }
@@ -2507,27 +2572,6 @@ function getTaskEffectivePlanDate(task: Task) {
 
 function isMultiDaySingleTask(task: Task) {
   return task.repeatType === "none" && Boolean(task.endDate && task.endDate > task.startDate);
-}
-
-function getTaskRunMinutes(task: Task) {
-  if (task.status !== "running" || !task.startTime) return 0;
-  const startedAt = new Date(task.startTime).getTime();
-  return getElapsedWholeMinutes(startedAt);
-}
-
-function getTaskRunMinutesUntilEndOfStartDay(task: Task) {
-  if (!task.startTime) return 0;
-  const startedAt = new Date(task.startTime);
-  if (Number.isNaN(startedAt.getTime())) return 0;
-  const endOfStartDay = new Date(startedAt);
-  endOfStartDay.setHours(24, 0, 0, 0);
-  const endedAt = Math.min(endOfStartDay.getTime(), Date.now());
-  return Math.max(0, Math.floor((endedAt - startedAt.getTime()) / 60000));
-}
-
-function getElapsedWholeMinutes(startedAt: number) {
-  if (Number.isNaN(startedAt)) return 0;
-  return Math.max(0, Math.floor((Date.now() - startedAt) / 60000));
 }
 
 function taskOverlapsDate(task: Task, date: string, deletedTaskIds: Set<string> = new Set()) {
@@ -2557,14 +2601,6 @@ function getLocalDateFromIso(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value.slice(0, 10);
   return toLocalDateInputValue(date);
-}
-
-function isTaskOverdue(task: Task) {
-  return getTaskDueDate(task) < today();
-}
-
-function getTaskDueDate(task: Task) {
-  return task.repeatType !== "none" ? task.startDate : task.endDate || task.startDate;
 }
 
 function getRepeatOccurrenceDates(task: Task, todayDate: string) {
@@ -2822,58 +2858,6 @@ function getTaskStatusClass(status: Task["status"]) {
 
 function getSubjectColor(subjects: Subject[], name: string) {
   return subjects.find((subject) => subject.name === name)?.color ?? "#2563eb";
-}
-
-function buildScoreTrend(exams: ExamRecord[], subjects: Subject[]): ScoreTrendPoint[] {
-  const subjectColors = new Map(subjects.map((subject) => [subject.name, subject.color]));
-  return exams
-    .filter((exam) => subjectColors.has(exam.subject) && Number.isFinite(exam.score) && Number.isFinite(exam.totalScore) && exam.totalScore > 0)
-    .sort((left, right) => left.examDate.localeCompare(right.examDate) || left.id.localeCompare(right.id))
-    .slice(-12)
-    .map((exam) => ({
-      id: exam.id,
-      date: exam.examDate,
-      label: exam.examDate.slice(5),
-      subject: exam.subject,
-      examName: exam.examName,
-      score: formatPercent(exam.score, exam.totalScore),
-      color: subjectColors.get(exam.subject) ?? "#2563eb",
-    }));
-}
-
-function buildSubjectScoreTrendRows(points: ScoreTrendPoint[]): ScoreTrendRow[] {
-  const rows = new Map<string, ScoreTrendRow>();
-  const counts = new Map<string, Record<string, number>>();
-  for (const point of points) {
-    const row = rows.get(point.date) ?? { date: point.date, label: point.label };
-    const subjectCounts = counts.get(point.date) ?? {};
-    const count = subjectCounts[point.subject] ?? 0;
-    const current = typeof row[point.subject] === "number" ? row[point.subject] as number : 0;
-    row[point.subject] = Math.round((current * count + point.score) / (count + 1));
-    subjectCounts[point.subject] = count + 1;
-    rows.set(point.date, row);
-    counts.set(point.date, subjectCounts);
-  }
-  return [...rows.values()].sort((left, right) => left.date.localeCompare(right.date));
-}
-
-function getScoreTrendDomain(points: ScoreTrendPoint[]): [number, number] {
-  if (points.length === 0) return [0, 100];
-  const scores = points.map((point) => point.score);
-  const min = Math.min(...scores);
-  const max = Math.max(...scores);
-  const padding = Math.max(5, Math.ceil((max - min) * 0.35));
-  let lower = Math.max(0, Math.floor((min - padding) / 10) * 10);
-  let upper = Math.min(100, Math.ceil((max + padding) / 10) * 10);
-  if (upper - lower < 20) lower = Math.max(0, upper - 20);
-  if (upper - lower < 20) upper = Math.min(100, lower + 20);
-  return [lower, upper];
-}
-
-function getScoreTrendTicks([lower, upper]: [number, number]) {
-  const ticks: number[] = [];
-  for (let value = Math.ceil(lower / 10) * 10; value <= upper; value += 10) ticks.push(value);
-  return ticks;
 }
 
 function normalizeTheme(value: string | null): ThemeId {

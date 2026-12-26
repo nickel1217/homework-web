@@ -1,0 +1,130 @@
+.welcome {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: clamp(1rem, 4vw, 3rem);
+}
+
+.welcome-card {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  width: min(100%, 56rem);
+  overflow: hidden;
+  border: 6px solid white;
+  border-radius: 2rem;
+  background: white;
+  box-shadow: 0 22px 65px color-mix(in srgb, var(--theme-ink) 12%, transparent);
+}
+
+.welcome-art {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 2rem 1rem;
+  text-align: center;
+  color: var(--theme-ink);
+  border-radius: 1.65rem;
+  background:
+    radial-gradient(ellipse at 50% 110%, transparent 53%, #ffffff73 53.3%, transparent 53.6%),
+    linear-gradient(155deg, var(--theme-soft), var(--theme-soft-strong));
+}
+
+.welcome-art h1 {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: .25rem;
+  font-size: clamp(2rem, 4vw, 3rem);
+  font-weight: 900;
+  line-height: 1.25;
+  letter-spacing: .03em;
+}
+
+.welcome-art h1 svg {
+  color: var(--theme-primary);
+  fill: #ffdc49;
+}
+
+.welcome-art p {
+  margin-top: .6rem;
+  font-size: clamp(.875rem, 1.5vw, 1rem);
+  font-weight: 600;
+}
+
+.welcome-scene {
+  display: block;
+  width: min(100%, 25rem);
+}
+
+.welcome-entry {
+  min-width: 0;
+  align-self: center;
+  padding: clamp(1.5rem, 5vw, 3.75rem) clamp(1.25rem, 4vw, 3.25rem);
+  color: #1b2b46;
+}
+
+.welcome-entry h2 {
+  margin-bottom: 1.5rem;
+  font-size: 1.5rem;
+  font-weight: 850;
+}
+
+.welcome-action {
+  display: flex;
+  width: 100%;
+  min-height: 3.75rem;
+  align-items: center;
+  gap: .75rem;
+  padding: .75rem 1.25rem;
+  border-radius: 1rem;
+  font-size: 1.125rem;
+  font-weight: 800;
+}
+
+.welcome-action svg:last-child { margin-left: auto; }
+.welcome-action[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.welcome-student { color: white; background: var(--theme-primary); }
+.welcome-student:hover { background: var(--theme-primary-hover); }
+html[data-theme="sunshine"] .welcome-student,
+html[data-theme="sunshine"] .welcome-password button { background: var(--theme-primary-hover); }
+.welcome-parent { margin-top: .875rem; color: var(--theme-ink); background: var(--theme-bg); }
+.welcome-parent:hover, .welcome-parent[aria-expanded="true"] { background: var(--theme-soft); }
+.welcome button:focus-visible { outline: 3px solid var(--theme-ink); outline-offset: 3px; }
+
+.welcome-password { display: flex; gap: .5rem; margin-top: .75rem; }
+.welcome-password input { flex: 1; min-width: 0; }
+.welcome-entry form p { margin-top: .5rem; color: #475569; font-size: .875rem; }
+.welcome-entry form .welcome-error { color: #b91c1c; }
+
+.welcome-themes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .8rem;
+  margin-top: 2rem;
+  border-top: 1px solid #e2e8f0;
+  padding-top: 1.5rem;
+  color: #475569;
+  font-size: .875rem;
+  font-weight: 700;
+}
+
+@media (max-width: 699px) and (orientation: portrait), (max-width: 579px) {
+  .welcome-card { width: min(100%, 27rem); grid-template-columns: minmax(0, 1fr); }
+  .welcome-art { gap: .5rem; padding: 1.5rem .5rem .75rem; }
+  .welcome-scene { width: min(100%, 30vh, 17rem); }
+  .welcome-entry h2 { margin-bottom: 1rem; font-size: 1.25rem; }
+  .welcome-themes { margin-top: 1.25rem; padding-top: 1rem; }
+}
+
+@media (min-width: 580px) and (max-height: 500px) {
+  .welcome { padding: .75rem; }
+  .welcome-card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .welcome-entry, .welcome-art { padding: 1rem; }
+  .welcome-entry h2 { margin-bottom: .75rem; font-size: 1.25rem; }
+  .welcome-action { min-height: 3rem; }
+  .welcome-themes { margin-top: .75rem; padding-top: .75rem; }
+}

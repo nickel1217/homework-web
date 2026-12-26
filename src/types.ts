@@ -92,6 +92,7 @@ export type AppSettings = {
 
 export type BackupData = {
   tasks: Task[];
+  deletedTaskIds?: string[];
   exams: ExamRecord[];
   badges: Badge[];
   rewards: Reward[];

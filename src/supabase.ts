@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { validateBackup } from "./backup.ts";
 import type { AppSettings, BackupData, Badge, ExamRecord, PointLedger, Reward, Subject, Task } from "./types";
 
 const SUPABASE_URL = "https://ufxmtxyziymozszkoajw.supabase.co";
@@ -109,16 +110,14 @@ export async function fetchCloudData(familyCode: string): Promise<BackupData> {
   };
 }
 
-export async function ensureCloudSeedData(familyCode: string) {
-  const [{ count: badgeCount }, { count: rewardCount }, { count: settingsCount }, { count: subjectCount }] = await Promise.all([
-    countRows("family_badges", familyCode),
-    countRows("family_rewards", familyCode),
-    countRows("family_settings", familyCode),
-    countRows("family_subjects", familyCode),
-  ]);
+export async function ensureCloudSeedData(familyCode: string, data: BackupData): Promise<boolean> {
+  const writes: Promise<void>[] = [];
+  const seed = (table: string, rows: object[]) => {
+    writes.push(upsertRows(table, rows.map((row) => ({ ...row, family_code: familyCode })), true));
+  };
 
-  if (!badgeCount) {
-    await upsertRows(
+  if (data.badges.length === 0) {
+    seed(
       "family_badges",
       [
         {
@@ -148,36 +147,36 @@ export async function ensureCloudSeedData(familyCode: string) {
           condition_type: "completedTasks",
           condition_value: 10,
         },
-      ].map((badge) => ({ ...badge, family_code: familyCode })),
+      ],
     );
   }
 
-  if (!rewardCount) {
-    await upsertRows(
+  if (data.rewards.length === 0) {
+    seed(
       "family_rewards",
       [
         { id: "cartoon", title: "看一集动画", points_cost: 20, icon: "Tv", enabled: true },
         { id: "snack", title: "选择一个零食", points_cost: 30, icon: "Cookie", enabled: true },
         { id: "zoo", title: "动物园计划", points_cost: 120, icon: "Ticket", enabled: true },
-      ].map((reward) => ({ ...reward, family_code: familyCode })),
+      ],
     );
   }
 
-  if (!settingsCount) {
-    await upsertRows("family_settings", [{ id: "default", family_code: familyCode, child_name: "小朋友", parent_password: "admin", badge_start_date: new Date().toISOString().slice(0, 10) }]);
+  if (data.settings.length === 0) {
+    seed("family_settings", [{ id: "default", child_name: "小朋友", parent_password: "admin", badge_start_date: getLocalDateText() }]);
   }
 
-  if (!subjectCount) {
-    await upsertRows("family_subjects", defaultSubjects.map((subject) => ({ ...subject, family_code: familyCode })));
-  }
+  if (!data.subjects?.length) seed("family_subjects", defaultSubjects);
+  await Promise.all(writes);
+  return writes.length > 0;
 }
 
 export async function addCloudTask(familyCode: string, task: Task) {
   await upsertRows("family_tasks", [toTaskRow(familyCode, task)]);
 }
 
-export async function addCloudTasks(familyCode: string, tasks: Task[]) {
-  await upsertRows("family_tasks", tasks.map((task) => toTaskRow(familyCode, task)));
+export async function addCloudTasks(familyCode: string, tasks: Task[], ignoreDuplicates = false) {
+  await upsertRows("family_tasks", tasks.map((task) => toTaskRow(familyCode, task)), ignoreDuplicates);
 }
 
 export async function upsertCloudTaskDailyPlans(familyCode: string, plans: Array<{ taskId: string; planDate: string; plannedMinutes: number }>) {
@@ -201,6 +200,26 @@ export async function deleteCloudTaskDailyPlans(familyCode: string, taskId: stri
 export async function updateCloudTask(familyCode: string, id: string, changes: TaskPatch) {
   const { error } = await supabase.from("family_tasks").update(toTaskPatch(changes)).eq("family_code", familyCode).eq("id", id);
   if (error) throw error;
+}
+
+// The predicates and update run in one statement. Only the winning device should post points.
+export async function updateCloudTaskIfUnchanged(familyCode: string, task: Task, changes: TaskPatch): Promise<boolean> {
+  let query = supabase.from("family_tasks").update(toTaskPatch(changes))
+    .eq("family_code", familyCode)
+    .eq("id", task.id)
+    .eq("status", task.status)
+    .eq("start_date", task.startDate)
+    .eq("repeat_type", task.repeatType)
+    .eq("auto_complete", task.autoComplete)
+    .eq("reward_points", task.rewardPoints)
+    .eq("penalty_points", task.penaltyPoints)
+    .eq("overdue_points", task.overduePoints);
+  query = task.startTime ? query.eq("start_time", task.startTime) : query.or('start_time.is.null,start_time.eq.""');
+  query = task.actualMinutes == null ? query.is("actual_minutes", null) : query.eq("actual_minutes", task.actualMinutes);
+  query = task.endDate == null ? query.is("end_date", null) : query.eq("end_date", task.endDate);
+  const { data, error } = await query.select("id");
+  if (error) throw error;
+  return data.length === 1;
 }
 
 export async function deleteCloudTask(familyCode: string, id: string) {
@@ -239,17 +258,17 @@ export async function deleteCloudSubject(familyCode: string, id: string) {
   if (error) throw error;
 }
 
-export async function addCloudLedger(familyCode: string, type: PointLedger["type"], points: number, reason: string) {
+export async function addCloudLedger(familyCode: string, type: PointLedger["type"], points: number, reason: string, id?: string) {
   await upsertRows("family_ledger", [
     {
-      id: crypto.randomUUID(),
+      id: id ?? crypto.randomUUID(),
       family_code: familyCode,
       type,
       points,
       reason,
       created_at: new Date().toISOString(),
     },
-  ]);
+  ], id !== undefined);
 }
 
 export async function deleteCloudLedger(familyCode: string, id: string) {
@@ -279,42 +298,42 @@ export async function updateCloudSettings(familyCode: string, settings: AppSetti
   await upsertRows("family_settings", [{ id: settings.id, family_code: familyCode, child_name: settings.childName, parent_password: settings.parentPassword ?? "admin", badge_start_date: settings.badgeStartDate }]);
 }
 
-export async function restoreCloudBackup(familyCode: string, backup: BackupData, mode: "overwrite" | "merge") {
-  if (mode === "overwrite") {
-    await Promise.all([
-      deleteFamilyRows("family_tasks", familyCode),
-      deleteFamilyRows("family_exams", familyCode),
-      deleteFamilyRows("family_badges", familyCode),
-      deleteFamilyRows("family_rewards", familyCode),
-      deleteFamilyRows("family_subjects", familyCode),
-      deleteFamilyRows("family_ledger", familyCode),
-      deleteFamilyRows("family_task_deletions", familyCode),
-      deleteFamilyRows("family_task_daily_plans", familyCode),
-      deleteFamilyRows("family_settings", familyCode),
-    ]);
-  }
-
-  await Promise.all([
-    upsertRows("family_tasks", backup.tasks.map((task) => toTaskRow(familyCode, task))),
-    upsertRows("family_exams", backup.exams.map((exam) => toExamRow(familyCode, exam))),
-    upsertRows("family_badges", backup.badges.map((badge) => toBadgeRow(familyCode, badge))),
-    upsertRows("family_rewards", backup.rewards.map((reward) => toRewardRow(familyCode, reward))),
-    upsertRows("family_subjects", (backup.subjects ?? []).map((subject) => toSubjectRow(familyCode, subject))),
-    upsertRows("family_ledger", (backup.ledger ?? []).map((row) => toLedgerRow(familyCode, row))),
-    upsertRows(
-      "family_task_daily_plans",
-      backup.tasks.flatMap((task) =>
-        Object.entries(task.dailyPlans ?? {}).map(([planDate, plannedMinutes]) => ({
-          family_code: familyCode,
-          task_id: task.id,
-          plan_date: planDate,
-          planned_minutes: plannedMinutes,
-          created_at: new Date().toISOString(),
-        })),
-      ),
+export async function restoreCloudBackup(familyCode: string, input: BackupData, mode: "overwrite" | "merge") {
+  // Check and materialize every row before issuing even the first destructive request.
+  const backup = validateBackup(input);
+  const tables: Record<string, object[]> = {
+    family_tasks: backup.tasks.map((task) => toTaskRow(familyCode, task)),
+    family_exams: backup.exams.map((exam) => toExamRow(familyCode, exam)),
+    family_badges: backup.badges.map((badge) => toBadgeRow(familyCode, badge)),
+    family_rewards: backup.rewards.map((reward) => toRewardRow(familyCode, reward)),
+    family_task_daily_plans: backup.tasks.flatMap((task) =>
+      Object.entries(task.dailyPlans ?? {}).map(([planDate, plannedMinutes]) => ({
+        family_code: familyCode,
+        task_id: task.id,
+        plan_date: planDate,
+        planned_minutes: plannedMinutes,
+        created_at: new Date().toISOString(),
+      })),
     ),
-    upsertRows("family_settings", backup.settings.map((setting) => ({ id: setting.id, family_code: familyCode, child_name: setting.childName, parent_password: setting.parentPassword ?? "admin", badge_start_date: setting.badgeStartDate }))),
-  ]);
+    family_settings: backup.settings.map((setting) => ({
+      id: setting.id,
+      family_code: familyCode,
+      child_name: setting.childName,
+      parent_password: setting.parentPassword ?? "admin",
+      badge_start_date: setting.badgeStartDate,
+    })),
+  };
+  // Missing collections in legacy backups are not instructions to clear those tables.
+  if (backup.subjects) tables.family_subjects = backup.subjects.map((subject) => toSubjectRow(familyCode, subject));
+  if (backup.ledger) tables.family_ledger = backup.ledger.map((row) => toLedgerRow(familyCode, row));
+  if (mode === "overwrite") {
+    await Promise.all([...Object.keys(tables), "family_task_deletions"].map((table) => deleteFamilyRows(table, familyCode)));
+    // Restore exceptions only when replacing a series. A merge must not hide existing tasks.
+    await upsertRows("family_task_deletions", (backup.deletedTaskIds ?? []).map((task_id) => ({
+      family_code: familyCode, task_id, created_at: new Date().toISOString(),
+    })));
+  }
+  await Promise.all(Object.entries(tables).map(([table, rows]) => upsertRows(table, rows)));
 }
 
 export function getPointBalance(ledger: PointLedger[]) {
@@ -370,12 +389,12 @@ export async function refreshCloudBadges(
   exams: ExamRecord[] = [],
   ledger: PointLedger[] = [],
   startDate?: string,
-) {
+): Promise<boolean> {
   const stats = getBadgeStats(tasks, exams, ledger, startDate);
   const unlockedAt = new Date().toISOString();
   const toUnlock = badges.filter((badge) => !badge.unlocked && (stats[badge.conditionType] ?? 0) >= badge.conditionValue);
 
-  if (toUnlock.length === 0) return;
+  if (toUnlock.length === 0) return false;
 
   await upsertRows(
     "family_ledger",
@@ -387,14 +406,16 @@ export async function refreshCloudBadges(
       reason: `解锁成就：${badge.name}`,
       created_at: unlockedAt,
     })),
+    true,
   );
   const unlockResults = await Promise.all(
     toUnlock.map((badge) =>
-      supabase.from("family_badges").update({ unlocked: true, unlocked_at: unlockedAt }).eq("family_code", familyCode).eq("id", badge.id),
+      supabase.from("family_badges").update({ unlocked: true, unlocked_at: unlockedAt }).eq("family_code", familyCode).eq("id", badge.id).eq("unlocked", false),
     ),
   );
   const unlockError = unlockResults.find((result) => result.error)?.error;
   if (unlockError) throw unlockError;
+  return true;
 }
 
 function getLongestDateStreak(dates: string[]) {
@@ -416,9 +437,9 @@ function addUtcDays(value: string, days: number) {
   return date.toISOString().slice(0, 10);
 }
 
-function getLocalDateText(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value.slice(0, 10);
+function getLocalDateText(value?: string) {
+  const date = value === undefined ? new Date() : new Date(value);
+  if (Number.isNaN(date.getTime())) return value?.slice(0, 10) ?? "";
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
@@ -426,22 +447,41 @@ function getLocalDateText(value: string) {
 }
 
 async function selectRows<T>(table: string, familyCode: string, order?: string, ascending = true): Promise<T[]> {
-  let query = supabase.from(table).select("*").eq("family_code", familyCode);
-  if (order) query = query.order(order, { ascending });
-  const { data, error } = await query;
-  if (error) throw error;
-  return (data ?? []) as T[];
+  // Within a family the daily plans are ordered by (plan_date, task_id).
+  const tieBreaker = table === "family_task_deletions" || table === "family_task_daily_plans" ? "task_id" : "id";
+  const rows: T[] = [];
+  const seen = new Set<string>();
+  const pageSize = 1000;
+  let total: number | undefined;
+  while (true) {
+    let query = supabase.from(table).select("*", { count: "exact" }).eq("family_code", familyCode);
+    if (order) query = query.order(order, { ascending });
+    const { data, count, error } = await query.order(tieBreaker).range(rows.length, rows.length + pageSize - 1);
+    if (error) throw error;
+    // A server row cap can be smaller than pageSize. Advance by the actual page length.
+    if (count != null && Number.isFinite(count)) {
+      if (total !== undefined && total !== count) throw new Error("同步时记录有变化，请重新刷新。");
+      total = count;
+    }
+    if (!data.length) {
+      if (total !== undefined && rows.length !== total) throw new Error("同步数据不完整，请重新刷新。");
+      return rows;
+    }
+    for (const row of data) {
+      // Don't double-count points if the row order shifted between pages.
+      const key = table === "family_task_daily_plans" ? JSON.stringify([row.plan_date, row.task_id]) : row[tieBreaker];
+      if (seen.has(key)) throw new Error("同步时记录有变化，请重新刷新。");
+      seen.add(key);
+      rows.push(row as T);
+    }
+    if (total !== undefined && rows.length > total) throw new Error("同步数据不完整，请重新刷新。");
+    if (rows.length === total) return rows;
+  }
 }
 
-async function countRows(table: string, familyCode: string) {
-  const { count, error } = await supabase.from(table).select("*", { count: "exact", head: true }).eq("family_code", familyCode);
-  if (error) throw error;
-  return { count: count ?? 0 };
-}
-
-async function upsertRows(table: string, rows: object[]) {
+async function upsertRows(table: string, rows: object[], ignoreDuplicates = false) {
   if (rows.length === 0) return;
-  const { error } = await supabase.from(table).upsert(rows);
+  const { error } = await supabase.from(table).upsert(rows, { ignoreDuplicates });
   if (error) throw error;
 }
 
@@ -546,16 +586,16 @@ function toExamRow(familyCode: string, exam: ExamRecord): ExamRow {
     id: exam.id,
     family_code: familyCode,
     subject: exam.subject,
-    exam_type: exam.examType,
-    grade: exam.grade,
-    semester: exam.semester,
+    exam_type: exam.examType ?? "单元测试",
+    grade: exam.grade ?? "三年级",
+    semester: exam.semester ?? "下学期",
     exam_name: exam.examName,
     score: exam.score,
     total_score: exam.totalScore,
     average_score: exam.averageScore,
     class_rank: exam.classRank,
     grade_rank: exam.gradeRank,
-    reward_points: exam.rewardPoints,
+    reward_points: exam.rewardPoints ?? 0,
     exam_date: exam.examDate,
   };
 }

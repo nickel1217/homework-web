@@ -5,7 +5,7 @@ export default {
   theme: {
     extend: {
       boxShadow: {
-        soft: "0 18px 45px rgba(30, 64, 175, 0.12)",
+        soft: "0 4px 18px rgba(29, 45, 74, 0.055), 0 1px 3px rgba(29, 45, 74, 0.04)",
       },
     },
   },
