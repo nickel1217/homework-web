@@ -1,6 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import { validateBackup } from "./backup.ts";
-import { decodeStudyData, encodeStudyData, isTotalSession } from "./studyData.ts";
+import { decodeStudyData, encodeStudyData } from "./studyData.ts";
+import { decodeBadgeDetails, encodeBadgeDetails, getBadgeRewardPoints, getBadgeStats, validBadgePoints, validBadgeTarget } from "./badgeRules.ts";
+export { getBadgeRewardPoints, getBadgeStats, type BadgeStats } from "./badgeRules.ts";
 import type { AppSettings, BackupData, Badge, ExamRecord, PointLedger, Reward, Subject, Task } from "./types";
 
 const SUPABASE_URL = "https://ufxmtxyziymozszkoajw.supabase.co";
@@ -50,7 +52,9 @@ type ExamRow = {
   exam_date: string;
 };
 
-type BadgeRow = Badge & { family_code: string; unlocked_at?: string | null; condition_type: string; condition_value: number };
+type BadgeRow = Pick<Badge, "id" | "name" | "icon" | "description" | "unlocked"> & {
+  family_code: string; unlocked_at?: string | null; condition_type: string; condition_value: number;
+};
 type RewardRow = Reward & { family_code: string; points_cost: number };
 type LedgerRow = {
   id: string;
@@ -117,7 +121,8 @@ export async function ensureCloudSeedData(familyCode: string, data: BackupData):
     writes.push(upsertRows(table, rows.map((row) => ({ ...row, family_code: familyCode })), true));
   };
 
-  if (data.badges.length === 0) {
+  // An empty collection in an existing family can be a deliberate choice.
+  if (data.badges.length === 0 && data.settings.length === 0 && !data.tasks?.length && !data.ledger?.length && !data.exams?.length) {
     seed(
       "family_badges",
       [
@@ -140,13 +145,13 @@ export async function ensureCloudSeedData(familyCode: string, data: BackupData):
           condition_value: 60,
         },
         {
-          id: "task-10",
-          name: "小小计划家",
-          description: "累计完成 10 个任务",
+          id: "active-3",
+          name: "三日小探险家",
+          description: "累计学习 3 天，记总时间也算",
           icon: "Trophy",
           unlocked: false,
-          condition_type: "completedTasks",
-          condition_value: 10,
+          condition_type: "activeDays",
+          condition_value: 3,
         },
       ],
     );
@@ -301,17 +306,61 @@ export async function deleteCloudReward(familyCode: string, id: string) {
   if (error) throw error;
 }
 
-export async function upsertCloudBadge(familyCode: string, badge: Badge) {
-  await upsertRows("family_badges", [toBadgeRow(familyCode, badge)]);
+function checkRule(badge: Badge) {
+  if (!badge.name.trim() || !validBadgeTarget(badge.conditionType, badge.conditionValue)
+      || (badge.rewardPoints !== undefined && !validBadgePoints(badge.rewardPoints))) {
+    throw new Error("请检查勋章名称、目标和积分。");
+  }
 }
 
-export async function deleteCloudBadge(familyCode: string, id: string) {
-  const { error } = await supabase.from("family_badges").delete().eq("family_code", familyCode).eq("id", id);
+export async function upsertCloudBadge(familyCode: string, badge: Badge) {
+  checkRule(badge);
+  if (badge.unlocked || badge.unlockedAt || badge.awardingAt) throw new Error("新勋章不能预先解锁。");
+  await upsertRows("family_badges", [toBadgeRow(familyCode, badge)], true);
+}
+
+function badgeMatch(familyCode: string, badge: Badge) {
+  return {
+    family_code: familyCode, id: badge.id, unlocked: false,
+    condition_type: badge.conditionType, condition_value: badge.conditionValue,
+    name: badge.name, icon: badge.icon, description: encodeBadgeDetails(badge),
+  };
+}
+
+export async function updateCloudBadgeIfUnchanged(familyCode: string, original: Badge, next: Badge): Promise<boolean> {
+  if (original.id !== next.id || original.unlocked || original.unlockedAt || original.awardingAt
+    || next.unlocked || next.unlockedAt || next.awardingAt) return false;
+  checkRule(next);
+  const { data, error } = await supabase.from("family_badges")
+    .update({
+      name: next.name, icon: next.icon, description: encodeBadgeDetails(next),
+      condition_type: next.conditionType, condition_value: next.conditionValue,
+    })
+    .match(badgeMatch(familyCode, original)).is("unlocked_at", null).select("id");
   if (error) throw error;
+  return data.length === 1;
+}
+
+export async function deleteCloudBadge(familyCode: string, id: string, original?: Badge): Promise<boolean> {
+  if (!original) {
+    const { data, error } = await supabase.from("family_badges").select("*").eq("family_code", familyCode).eq("id", id).maybeSingle();
+    if (error) throw error;
+    if (!data) return false;
+    original = fromBadgeRow(data);
+  }
+  if (original.id !== id || original.unlocked || original.unlockedAt || original.awardingAt) return false;
+  const { data, error } = await supabase.from("family_badges").delete()
+    .match(badgeMatch(familyCode, original)).is("unlocked_at", null).select("id");
+  if (error) throw error;
+  return data.length === 1;
 }
 
 export async function updateCloudSettings(familyCode: string, settings: AppSettings) {
   await upsertRows("family_settings", [{ id: settings.id, family_code: familyCode, child_name: settings.childName, parent_password: settings.parentPassword ?? "admin", badge_start_date: settings.badgeStartDate }]);
+}
+
+function badgeRewardId(familyCode: string, id: string) {
+  return "badge-reward:" + familyCode + ":" + id;
 }
 
 export async function restoreCloudBackup(familyCode: string, input: BackupData, mode: "overwrite" | "merge") {
@@ -341,7 +390,21 @@ export async function restoreCloudBackup(familyCode: string, input: BackupData, 
   };
   // Missing collections in legacy backups are not instructions to clear those tables.
   if (backup.subjects) tables.family_subjects = backup.subjects.map((subject) => toSubjectRow(familyCode, subject));
-  if (backup.ledger) tables.family_ledger = backup.ledger.map((row) => toLedgerRow(familyCode, row));
+  if (backup.ledger) {
+    // The family code is part of a reward's unique key. Re-key a transferred
+    // reward so resuming a partially issued badge cannot credit it twice.
+    const targetIds = new Set<string>();
+    tables.family_ledger = backup.ledger.map((row) => {
+      const local = toLedgerRow(familyCode, row);
+      if (row.id.startsWith("badge-reward:")) {
+        const owner = backup.badges.find(badge => row.id.endsWith(":" + badge.id));
+        if (owner) local.id = badgeRewardId(familyCode, owner.id);
+      }
+      if (targetIds.has(local.id)) throw new Error("备份中存在重复的勋章奖励，请检查积分流水。");
+      targetIds.add(local.id);
+      return local;
+    });
+  }
   if (mode === "overwrite") {
     await Promise.all([...Object.keys(tables), "family_task_deletions"].map((table) => deleteFamilyRows(table, familyCode)));
     // Restore exceptions only when replacing a series. A merge must not hide existing tasks.
@@ -349,54 +412,46 @@ export async function restoreCloudBackup(familyCode: string, input: BackupData, 
       family_code: familyCode, task_id, created_at: new Date().toISOString(),
     })));
   }
-  await Promise.all(Object.entries(tables).map(([table, rows]) => upsertRows(table, rows)));
+  await Promise.all(Object.entries(tables).map(([table, rows]) =>
+    // Merging an older backup must not relock a badge or change an issued reward.
+    upsertRows(table, rows, mode === "merge" && (table === "family_badges" || table === "family_ledger")),
+  ));
 }
 
 export function getPointBalance(ledger: PointLedger[]) {
   return ledger.reduce((sum, row) => sum + row.points, 0);
 }
 
-export type BadgeStats = Record<string, number>;
-
-export function getBadgeRewardPoints(badge: Badge) {
-  const value = Math.max(1, badge.conditionValue);
-  const rewards: Record<string, number> = {
-    completedTasks: Math.min(30, Math.max(2, Math.ceil(value / 5) * 2)),
-    studyMinutes: Math.min(30, Math.max(3, Math.ceil(value / 60) * 3)),
-    completedDays: Math.min(30, Math.max(3, Math.ceil(value / 3) * 3)),
-    perfectDays: Math.min(36, Math.max(5, Math.ceil(value / 2) * 4)),
-    consecutiveDays: Math.min(40, Math.max(6, value * 2)),
-    examsAbove90: Math.min(30, Math.max(5, value * 5)),
-    examsAbove95: Math.min(40, Math.max(8, value * 8)),
-    pointsEarned: Math.min(30, Math.max(3, Math.ceil(value / 20) * 3)),
-    currentPoints: Math.min(30, Math.max(3, Math.ceil(value / 30) * 3)),
-    rewardsRedeemed: Math.min(30, Math.max(5, value * 5)),
-  };
-  return rewards[badge.conditionType] ?? 5;
+// Claim the locked rule before posting points. A failed second/third request
+// leaves a recoverable marker, not a re-awardable badge or an orphan payment.
+async function settleBadge(familyCode: string, badge: Badge): Promise<boolean> {
+  if (badge.unlocked || badge.unlockedAt) return false;
+  checkRule(badge);
+  const issuedAt = badge.awardingAt ?? new Date().toISOString();
+  const points = getBadgeRewardPoints(badge);
+  let expected = badge;
+  if (points > 0) {
+    const claim = { ...badge, awardingAt: issuedAt };
+    // Recheck pending awards too: the user may have restored a different
+    // snapshot since the failed request, or completed it on another device.
+    const { data, error } = await supabase.from("family_badges")
+      .update({ description: encodeBadgeDetails(claim) })
+      .match(badgeMatch(familyCode, badge)).is("unlocked_at", null).select("id");
+    if (error) throw error;
+    if (!data.length) return false;
+    await addCloudLedger(familyCode, "earn", points, "解锁成就：" + badge.name, badgeRewardId(familyCode, badge.id));
+    expected = claim;
+  }
+  const { data, error } = await supabase.from("family_badges")
+    .update({ unlocked: true, unlocked_at: issuedAt, description: encodeBadgeDetails({ ...badge, awardingAt: undefined }) })
+    .match(badgeMatch(familyCode, expected)).is("unlocked_at", null).select("id");
+  if (error) throw error;
+  return data.length === 1;
 }
 
-export function getBadgeStats(tasks: Task[], exams: ExamRecord[] = [], ledger: PointLedger[] = [], startDate?: string): BadgeStats {
-  const records = startDate ? tasks.filter((task) => task.startDate >= startDate) : tasks;
-  const scopedTasks = records.filter((task) => !isTotalSession(task));
-  const scopedExams = startDate ? exams.filter((exam) => exam.examDate >= startDate) : exams;
-  const scopedLedger = startDate ? ledger.filter((row) => getLocalDateText(row.createdAt) >= startDate) : ledger;
-  const completedTasks = scopedTasks.filter((task) => task.status === "completed").length;
-  const studyMinutes = records.reduce((sum, task) => sum + (task.actualMinutes ?? 0), 0);
-  const completedDates = new Set(scopedTasks.filter((task) => task.status === "completed").map((task) => (task.endTime ? getLocalDateText(task.endTime) : task.startDate)));
-  const tasksByDate = new Map<string, Task[]>();
-  for (const task of scopedTasks) {
-    const list = tasksByDate.get(task.startDate) ?? [];
-    list.push(task);
-    tasksByDate.set(task.startDate, list);
-  }
-  const perfectDays = [...tasksByDate.values()].filter((items) => items.length > 0 && items.every((task) => task.status === "completed")).length;
-  const consecutiveDays = getLongestDateStreak([...completedDates]);
-  const examsAbove90 = scopedExams.filter((exam) => formatExamPercent(exam) >= 90).length;
-  const examsAbove95 = scopedExams.filter((exam) => formatExamPercent(exam) >= 95).length;
-  const pointsEarned = scopedLedger.filter((row) => row.points > 0).reduce((sum, row) => sum + row.points, 0);
-  const currentPoints = ledger.reduce((sum, row) => sum + row.points, 0);
-  const rewardsRedeemed = scopedLedger.filter((row) => row.type === "spend").length;
-  return { completedTasks, studyMinutes, completedDays: completedDates.size, perfectDays, consecutiveDays, examsAbove90, examsAbove95, pointsEarned, currentPoints, rewardsRedeemed };
+export async function awardCloudBadge(familyCode: string, badge: Badge): Promise<boolean> {
+  if (badge.conditionType !== "manual" || badge.awardingAt) return false;
+  return settleBadge(familyCode, badge);
 }
 
 export async function refreshCloudBadges(
@@ -408,50 +463,12 @@ export async function refreshCloudBadges(
   startDate?: string,
 ): Promise<boolean> {
   const stats = getBadgeStats(tasks, exams, ledger, startDate);
-  const unlockedAt = new Date().toISOString();
-  const toUnlock = badges.filter((badge) => !badge.unlocked && (stats[badge.conditionType] ?? 0) >= badge.conditionValue);
-
-  if (toUnlock.length === 0) return false;
-
-  await upsertRows(
-    "family_ledger",
-    toUnlock.map((badge) => ({
-      id: `badge-reward:${familyCode}:${badge.id}`,
-      family_code: familyCode,
-      type: "earn",
-      points: getBadgeRewardPoints(badge),
-      reason: `解锁成就：${badge.name}`,
-      created_at: unlockedAt,
-    })),
-    true,
-  );
-  const unlockResults = await Promise.all(
-    toUnlock.map((badge) =>
-      supabase.from("family_badges").update({ unlocked: true, unlocked_at: unlockedAt }).eq("family_code", familyCode).eq("id", badge.id).eq("unlocked", false),
-    ),
-  );
-  const unlockError = unlockResults.find((result) => result.error)?.error;
-  if (unlockError) throw unlockError;
-  return true;
-}
-
-function getLongestDateStreak(dates: string[]) {
-  const sorted = [...new Set(dates)].sort();
-  let longest = 0;
-  let current = 0;
-  let previous = "";
-  for (const date of sorted) {
-    current = previous && addUtcDays(previous, 1) === date ? current + 1 : 1;
-    longest = Math.max(longest, current);
-    previous = date;
-  }
-  return longest;
-}
-
-function addUtcDays(value: string, days: number) {
-  const date = new Date(`${value}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
+  const toUnlock = badges.filter((badge) => !badge.unlocked && !badge.unlockedAt
+    && validBadgeTarget(badge.conditionType, badge.conditionValue)
+    && (badge.awardingAt || (badge.conditionType !== "manual" && stats[badge.conditionType] >= badge.conditionValue)));
+  await Promise.all(toUnlock.map((badge) => settleBadge(familyCode, badge)));
+  // Refresh even if another device won a claim or changed the target.
+  return toUnlock.length > 0;
 }
 
 function getLocalDateText(value?: string) {
@@ -618,12 +635,15 @@ function toExamRow(familyCode: string, exam: ExamRecord): ExamRow {
 }
 
 function fromBadgeRow(row: BadgeRow): Badge {
+  const details = decodeBadgeDetails(row.description);
+  const unlocked = row.unlocked || !!row.unlocked_at;
+  if (unlocked) delete details.awardingAt;
   return {
     id: row.id,
     name: row.name,
-    description: row.description,
+    ...details,
     icon: row.icon,
-    unlocked: row.unlocked,
+    unlocked,
     unlockedAt: row.unlocked_at ?? undefined,
     conditionType: row.condition_type,
     conditionValue: row.condition_value,
@@ -635,7 +655,7 @@ function toBadgeRow(familyCode: string, badge: Badge) {
     id: badge.id,
     family_code: familyCode,
     name: badge.name,
-    description: badge.description,
+    description: encodeBadgeDetails(badge),
     icon: badge.icon,
     unlocked: badge.unlocked,
     unlocked_at: badge.unlockedAt,
@@ -674,11 +694,6 @@ function toLedgerRow(familyCode: string, row: PointLedger): LedgerRow {
     reason: row.reason,
     created_at: row.createdAt,
   };
-}
-
-function formatExamPercent(exam: ExamRecord) {
-  if (!exam.totalScore) return 0;
-  return Math.round((exam.score / exam.totalScore) * 100);
 }
 
 function toRewardRow(familyCode: string, reward: Reward) {

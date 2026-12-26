@@ -20,7 +20,8 @@ function useClock(delay: number) {
   return Date.now();
 }
 
-export function ChildHome({ study, pending, tasks, history, name, subjects, onPhoto, onManual, onPlans }: Base & {
+export function ChildHome({ study, goal, pending, tasks, history, name, subjects, onPhoto, onManual, onPlans }: Base & {
+  goal: React.ReactNode;
   tasks: Task[]; subjects: Subject[]; name: string; onPhoto: () => void; onManual: () => void; onPlans: () => void;
 }) {
   const now = useClock(15000);
@@ -79,6 +80,7 @@ export function ChildHome({ study, pending, tasks, history, name, subjects, onPh
           }}><RefreshCcw size={16} />补记时间</button>
         </div>
       </section>
+      {goal}
       {tasks.length > 0 && <section className="kid-list app-panel shadow-soft">
         <div className="home-heading">
           <h2>今日作业</h2>

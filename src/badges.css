@@ -1,0 +1,99 @@
+.badge-wall { display: grid; gap: 1.1rem; color: #20304a; overflow-wrap: anywhere; }
+.wall-heading, .wall-heading > div, .wallet-link, .badge-shelf, .shelf-next, .wall-controls, .wall-controls > div,
+.wall-controls button, .stamp-top, .stamp-top > *, .stamp-date, .stamp-actions, .next-challenge, .child-goal,
+.wall-confirm > div, .wall-celebration { display: flex; align-items: center; gap: .6rem; }
+.wall-heading, .wall-controls, .stamp-top { justify-content: space-between; flex-wrap: wrap; }
+.wall-heading h2 { font-size: 1.65rem; font-weight: 900; }
+.wallet-link { min-height: 44px; color: var(--theme-ink); font-weight: 800; gap: .3rem; padding: 0 .5rem; }
+.badge-shelf {
+  position: relative; isolation: isolate; overflow: hidden;
+  gap: clamp(20px,5vw,70px); border-radius: 26px; padding: 1.45rem clamp(24px,4vw,60px);
+  color: var(--theme-ink); background: linear-gradient(115deg, var(--theme-soft-strong), var(--theme-soft) 60%, #fff7d6);
+}
+.badge-shelf::before, .badge-shelf::after {
+  content: "✦"; position: absolute; z-index: -1; color: white; right: 6%; top: -1rem;
+  font-size: 6rem; transform: rotate(15deg); text-shadow: -52px 73px #ffc54c, -146px 18px #fff;
+}
+.badge-shelf::after { font-size: 1.8rem; top: 49%; right: 4%; }
+.shelf-count { flex: 0 0 23%; }
+.badge-shelf p { font-weight: 700; font-size: .92rem; }
+.shelf-count strong { font-size: 2.55rem; font-weight: 900; line-height: 1.35; }
+.shelf-count small { font-size: 1.04rem; }
+.shelf-track, .stamp-progress [role="progressbar"] { height: 9px; border-radius: 12px; overflow: hidden; margin-top: .5rem; background: #fff9; }
+.shelf-track i, .stamp-progress i { display: block; height: 100%; border-radius: inherit; background: var(--theme-primary); }
+.shelf-next { gap: 1.35rem; }
+.shelf-next svg, .child-goal svg, .wall-celebration svg { flex-shrink: 0; }
+.shelf-next h3 { font-size: 1.52rem; font-weight: 900; margin-block: .15rem; }
+.shelf-next span { font-weight: 650; }
+.wall-controls > div { background: var(--theme-surface); border-radius: 18px; padding: 4px; gap: 2px; }
+.wall-controls button { padding: 0 1rem; min-height: 44px; border-radius: 14px; font-weight: 800; color: #526078; }
+.wall-controls button span { font-size: .8rem; }
+.wall-controls button[aria-pressed="true"] { color: white; background: var(--theme-primary); }
+.wall-controls > span, .wall-hint, .wall-empty { color: #526078; font-size: .9rem; }
+.wall-hint, .wall-empty { text-align: center; padding: .75rem; }
+.stamp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px),1fr)); gap: 1rem; }
+.stamp {
+  min-width: 0; display: flex; flex-direction: column; text-align: center;
+  border: 2px solid transparent; border-radius: 24px; padding: .75rem 1.1rem 1.15rem;
+}
+.stamp.pinned { border-color: var(--theme-primary); }
+.stamp.earned { background-image: linear-gradient(#fff7db,transparent 62%); border-color: #ffe5a0; }
+.stamp-top { font-size: .83rem; font-weight: 800; min-height: 44px; }
+.stamp-top > * { gap: .3rem; }
+.stamp-reward { color: #97500c; }
+.stamp-reward svg { color: #ed990c; }
+.stamp-pin, .next-challenge { color: var(--theme-primary-hover); min-height: 44px; }
+.stamp-pin[aria-pressed="true"], .stamp-pin:hover { color: var(--theme-ink); }
+.stamp-check, .stamp-date { color: #08724b; }
+.stamp > svg, .wall-confirm > svg { margin: 0 auto .6rem; }
+.stamp h3, .wall-confirm h3 { font-size: 1.22rem; font-weight: 900; }
+.stamp-goal { font-size: .93rem; font-weight: 700; margin-top: .25rem; color: var(--theme-ink); }
+.stamp-description { font-size: .86rem; margin-top: .25rem; color: #5b687d; }
+.stamp-bottom { padding-top: 1.15rem; margin-top: auto; }
+.stamp-progress > div:first-child { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem; color: #45546c; font-size: .83rem; font-weight: 600; }
+.stamp-progress b { color: var(--theme-ink); }
+.stamp-progress [role="progressbar"] { background: var(--theme-soft); }
+.stamp-date { font-size: .9rem; min-height: 37px; justify-content: center; font-weight: 700; }
+.stamp-date.manual { color: #566780; }
+.stamp-actions, .next-challenge { margin-top: .85rem; font-size: .92rem; }
+.stamp-actions button:not(.icon-button) { padding-inline: .4rem; flex: 1; }
+.stamp-actions .icon-button:hover { background: #fff1f2; color: #be123c; }
+.next-challenge { justify-content: center; font-weight: 800; background: #fff7e2; border-radius: 16px; color: #945209; min-height: 48px; }
+.next-challenge:hover { background: #ffedbf; }
+.child-goal { width: 100%; border-radius: 20px; text-align: left; padding: .64rem 1.25rem; color: var(--theme-ink); gap: 1rem; }
+.child-goal span, .wall-celebration > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.child-goal strong, .wall-celebration strong { font-weight: 900; }
+.child-goal small, .wall-celebration small { display: block; color: #475569; font-size: .89rem; font-weight: 600; }
+.goal-content .stamp-progress, .goal-content .stamp-date { margin-top: 1rem; }
+.goal-intro h3 { overflow-wrap: anywhere; }
+.wall-confirm { margin: auto; width: min(25rem,92vw); padding: 1.6rem; text-align: center; border: 0; border-radius: 26px; overflow-wrap: anywhere; }
+.wall-confirm::backdrop { background: #11203b66; }
+.wall-confirm > div { margin-top: 1.25rem; }
+.wall-confirm p { margin-top: .65rem; font-size: .95rem; color: #475569; }
+.wall-confirm [role="alert"] { color: #be123c; }
+.wall-confirm button { flex: 1; }
+.wall-celebration {
+  position: fixed; z-index: 60; top: max(1rem,env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  width: min(28rem,94vw); background: #fff9df; border: 2px solid #ffdf8f; color: #824209;
+  border-radius: 24px; padding: .75rem;
+}
+.wall-celebration button { min-height: 44px; padding-inline: .35rem; font-weight: 800; }
+@media (max-width: 640px) {
+  .badge-wall { gap: .8rem; }
+  .wall-heading h2 { font-size: 1.29rem; }
+  .wall-heading > div { gap: .4rem; }
+  .wall-heading button { padding-inline: .5rem; font-size: .9rem; gap: .2rem; min-height: 44px; }
+  .wallet-link svg:last-child { display: none; }
+  .badge-shelf { padding: 1.1rem; gap: 1rem; border-radius: 20px; }
+  .shelf-count { flex-basis: 24%; }
+  .shelf-count strong { font-size: 1.8rem; }
+  .shelf-count small { font-size: .84rem; }
+  .shelf-next { gap: .55rem; }
+  .shelf-next svg { width: 58px; height: 64px; }
+  .shelf-next h3 { font-size: 1.12rem; }
+  .shelf-next span, .badge-shelf p { font-size: .83rem; }
+  .wall-controls > div { width: 100%; }
+  .wall-controls button { font-size: .9rem; gap: .25rem; padding: 0 .25rem; justify-content: center; flex: 1; }
+  .wall-controls > span { font-size: .8rem; margin-left: auto; }
+  .wall-celebration { font-size: .89rem; gap: .25rem; }
+}

@@ -1,4 +1,5 @@
 import type { BackupData } from "./types";
+import { badgeConditions, validBadgePoints, validBadgeTarget } from "./badgeRules.ts";
 import { isSessionId, isStudyDate as date, isStudyTimestamp as timestamp, isTotalSession, validSegments } from "./studyData.ts";
 
 type Check = (value: unknown) => boolean;
@@ -42,8 +43,8 @@ const rules: Rules = {
   },
   badges: {
     id: required, name: required, description: text, icon: required, unlocked: bool, unlockedAt: optional(timestamp),
-    conditionType: choice("completedTasks", "studyMinutes", "completedDays", "perfectDays", "consecutiveDays",
-      "examsAbove90", "examsAbove95", "pointsEarned", "currentPoints", "rewardsRedeemed"),
+    awardingAt: optional(timestamp), rewardPoints: optional(validBadgePoints),
+    conditionType: choice(...badgeConditions),
     conditionValue: (value) => count(value) && value > 0,
   },
   rewards: {
@@ -92,6 +93,10 @@ function readRows<K extends Table>(table: K, rows: unknown): Row<K>[] {
       names.add(row.name);
     }
     if (table === "tasks" && row.status === "running" && !row.startTime) throw new Error(`${context}缺少计时开始时间。`);
+    if (table === "badges") {
+      if (!validBadgeTarget(row.conditionType, row.conditionValue)) throw new Error(`${context}目标无效。`);
+      if (row.awardingAt && (row.unlocked || row.unlockedAt)) throw new Error(`${context}发放状态不一致。`);
+    }
     return record;
   });
 }

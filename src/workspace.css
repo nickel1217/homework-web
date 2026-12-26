@@ -26,7 +26,7 @@
   gap: 1.4rem;
 }
 .site-bar h1, .site-bar .theme-logo, .site-tools, .role-button, .home-heading, .home-heading > *, .hero-copy > p,
-.hero-totals, .hero-totals > *, .today-line, .goal-intro, .goal-progress, .plan-heading, .plan-heading > div, .plan-date,
+.hero-totals, .hero-totals > *, .today-line, .goal-intro, .plan-heading, .plan-heading > div, .plan-date,
 .app-notice, .sync-error, .focus-close, .more-tasks { display: flex; align-items: center; }
 .site-bar h1 { font-size: 1.3rem; font-weight: 900; gap: .65rem; padding-left: .35rem; letter-spacing: .02em; }
 .site-bar .theme-logo { width: 42px; height: 42px; border-radius: 15px; color: white; justify-content: center; }
@@ -61,7 +61,7 @@
 .hero-track { height: 9px; border-radius: 30px; overflow: hidden; background: #ffffffcf; margin-top: .8rem; max-width: 420px; }
 .hero-track i { display: block; height: 100%; background: var(--theme-primary); border-radius: inherit; transition: width 320ms ease; }
 .home-card, .plan-board { padding: 1rem 1.35rem; }
-.home-heading, .goal-progress, .plan-heading, .sync-error { justify-content: space-between; }
+.home-heading, .plan-heading, .sync-error { justify-content: space-between; }
 .home-heading { margin-bottom: .25rem; }
 .home-heading h2 { font-size: 1.17rem; font-weight: 900; gap: .55rem; }
 .home-heading h2 svg { color: var(--theme-primary); }
@@ -73,19 +73,16 @@
 .today-subject { font-size: .9rem; font-weight: 800; background: color-mix(in srgb, var(--subject) 10%,white); color: color-mix(in srgb,var(--subject) 79%, black); border-radius: 12px; padding: .65rem; max-width: 23%; text-align: center; flex-shrink: 0; }
 .today-line > div { flex: 1; }
 .today-line h3, .goal-intro h3 { font-size: 1.07rem; font-weight: 800; }
-.today-line p, .goal-progress { font-size: .86rem; color: #58667c; font-weight: 600; }
+.today-line p { font-size: .86rem; color: #58667c; font-weight: 600; }
 .today-line button { min-height: 44px; border-radius: 14px; font-size: .95rem; flex-shrink: 0; }
 .home-empty { display: grid; justify-items: center; gap: .65rem; padding: 1rem; color: #58667c; }
 .home-empty > svg { color: var(--theme-primary); }
 .badge-goal { display: flex; flex-direction: column; }
 .goal-content { margin: auto 0; padding-block: 1rem; }
 .goal-intro { gap: 1rem; }
-.goal-intro > span { display: grid; place-items: center; background: #fff1cd; color: #b86a00; width: 62px; height: 62px; border-radius: 21px; flex-shrink: 0; }
+.goal-intro > svg { flex-shrink: 0; }
 .goal-intro h3 { font-size: 1.2rem; }
 .goal-intro p { color: #975310; font-size: .88rem; font-weight: 700; margin-top: .25rem; }
-.goal-progress { margin-top: 1.2rem; gap: .5rem; }
-.goal-progress b { color: var(--theme-ink); }
-.goal-content .hero-track { background: var(--theme-soft); margin-top: .5rem; max-width: none; }
 .plan-heading h2, .focus-card h2 { font-weight: 900; font-size: 1.65rem; }
 .plan-heading > div, .plan-date { gap: .6rem; }
 .plan-date button:last-child { margin-left: auto; }
@@ -146,8 +143,7 @@
   .hero-totals b { font-size: .9rem; }
   .hero-track { margin-top: .5rem; max-width: none; }
   .goal-content { padding-block: .5rem; }
-  .goal-intro > span { width: 48px; height: 48px; border-radius: 16px; }
-  .goal-progress { margin-top: .8rem; }
+  .goal-intro > svg { width: 56px; height: 56px; }
   .plan-heading h2 { font-size: 1.2rem; }
   .plan-date, .plan-heading > div, .week-strip { gap: .3rem; }
   .plan-date .input, .plan-heading button, .plan-date button { padding-inline: .65rem; font-size: .85rem; min-height: 42px; gap: .25rem; border-radius: 13px; }

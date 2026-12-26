@@ -55,6 +55,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { BadgeGoal, BadgeWall, BadgeCelebration, type BadgeFilter } from "./Badges";
 import { ScoreTrend } from "./ScoreTrend";
 import { PlanetScene } from "./PlanetScene";
 import { Welcome } from "./Welcome";
@@ -73,7 +74,6 @@ import {
   addCloudTasks,
   addCloudTaskDeletion,
   DEFAULT_FAMILY_CODE,
-  deleteCloudBadge,
   deleteCloudLedger,
   deleteCloudReward,
   deleteCloudTask,
@@ -82,7 +82,6 @@ import {
   fetchCloudData,
   fetchCloudTaskDeletionIds,
   getPointBalance,
-  getBadgeRewardPoints,
   getBadgeStats,
   refreshCloudBadges,
   restoreCloudBackup,
@@ -91,7 +90,6 @@ import {
   deleteCloudExam,
   deleteCloudSubject,
   updateCloudExam,
-  upsertCloudBadge,
   upsertCloudSubject,
   upsertCloudReward,
   upsertCloudTaskDailyPlans,
@@ -144,34 +142,6 @@ const rewardIconOptions = [
   { name: "Ticket", label: "门票", icon: Ticket },
   { name: "Trophy", label: "挑战", icon: Trophy },
 ] as const;
-const badgeIconOptions = [
-  { name: "Medal", label: "勋章", icon: Medal },
-  { name: "Star", label: "星星", icon: Star },
-  { name: "Clock", label: "时间", icon: Clock },
-  { name: "Trophy", label: "奖杯", icon: Trophy },
-  { name: "Target", label: "目标", icon: Target },
-  { name: "CalendarCheck", label: "连续", icon: CalendarCheck },
-] as const;
-const badgeConditionOptions = [
-  { value: "completedTasks", label: "累计完成作业" },
-  { value: "studyMinutes", label: "累计学习分钟" },
-  { value: "completedDays", label: "有完成记录的天数" },
-  { value: "perfectDays", label: "当天作业全部完成" },
-  { value: "consecutiveDays", label: "最长连续学习天数" },
-  { value: "examsAbove90", label: "90 分以上考试次数" },
-  { value: "examsAbove95", label: "95 分以上考试次数" },
-  { value: "pointsEarned", label: "累计获得积分" },
-  { value: "currentPoints", label: "当前积分达到" },
-  { value: "rewardsRedeemed", label: "兑换奖励次数" },
-] as const;
-const badgeTemplates: Array<Omit<Badge, "id" | "unlocked">> = [
-  { name: "今日小勇士", description: "第一次把当天作业全部完成", icon: "Star", conditionType: "perfectDays", conditionValue: 1 },
-  { name: "连续打卡王", description: "连续 7 天都有学习完成记录", icon: "CalendarCheck", conditionType: "consecutiveDays", conditionValue: 7 },
-  { name: "专注小达人", description: "累计专注学习 300 分钟", icon: "Clock", conditionType: "studyMinutes", conditionValue: 300 },
-  { name: "进步之星", description: "获得 3 次 90 分以上成绩", icon: "Trophy", conditionType: "examsAbove90", conditionValue: 3 },
-  { name: "积分收藏家", description: "累计获得 100 积分", icon: "Target", conditionType: "pointsEarned", conditionValue: 100 },
-  { name: "愿望实现家", description: "用积分兑换 3 次喜欢的奖励", icon: "Medal", conditionType: "rewardsRedeemed", conditionValue: 3 },
-];
 const themeOptions: Array<{ id: ThemeId; name: string; description: string; icon: React.ElementType; colors: [string, string] }> = [
   { id: "cloud", name: "云朵蓝", description: "清爽安静，适合每天使用", icon: CloudSun, colors: ["#2563eb", "#dbeafe"] },
   { id: "candy", name: "草莓糖", description: "粉红糖果和圆点泡泡", icon: Sparkles, colors: ["#db2777", "#fce7f3"] },
@@ -263,8 +233,14 @@ function App() {
   const [examGradeFilter, setExamGradeFilter] = useState("全部年级");
   const [examSemesterFilter, setExamSemesterFilter] = useState("全部学期");
   const [subjectDraft, setSubjectDraft] = useState<Subject>({ id: "", name: "", color: "#2563eb", showOnHome: true, sortOrder: 10 });
-  const [badgeDraft, setBadgeDraft] = useState<Badge>({ id: "", name: "", description: "", icon: "Medal", unlocked: false, conditionType: "completedTasks", conditionValue: 1 });
-  const [editingBadgeId, setEditingBadgeId] = useState<string | null>(null);
+  const [badgeFilter, setBadgeFilter] = useState<BadgeFilter>("all");
+  const pinKey = "homework-web-badge-target:" + familyCode;
+  const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey) ?? "");
+  const pinBadge = (id: string) => {
+    setPinned(id);
+    if (id) localStorage.setItem(pinKey, id);
+    else localStorage.removeItem(pinKey);
+  };
   const [ledgerDraft, setLedgerDraft] = useState({ reason: "", points: 0 });
   const [ledgerRange, setLedgerRange] = useState<LedgerRange>("7d");
   const [ledgerDateFrom, setLedgerDateFrom] = useState(() => addLocalDays(today(), -6));
@@ -825,37 +801,6 @@ function App() {
     await load();
   };
 
-  const saveBadge = async () => {
-    if (!badgeDraft.name.trim()) return;
-    const badge: Badge = {
-      ...badgeDraft,
-      id: editingBadgeId ?? (badgeDraft.id || crypto.randomUUID()),
-      name: badgeDraft.name.trim(),
-      description: badgeDraft.description.trim(),
-      icon: badgeDraft.icon || "Medal",
-      conditionValue: Math.max(1, Number(badgeDraft.conditionValue) || 1),
-      unlocked: editingBadgeId ? badgeDraft.unlocked : false,
-    };
-    await upsertCloudBadge(familyCode, badge);
-    setBadgeDraft({ id: "", name: "", description: "", icon: "Medal", unlocked: false, conditionType: "completedTasks", conditionValue: 1 });
-    setEditingBadgeId(null);
-    await load();
-  };
-
-  const editBadge = (badge: Badge) => {
-    setEditingBadgeId(badge.id);
-    setBadgeDraft({ ...badge, icon: badge.icon || "Medal" });
-  };
-
-  const removeBadge = async (id: string) => {
-    await deleteCloudBadge(familyCode, id);
-    if (editingBadgeId === id) {
-      setEditingBadgeId(null);
-      setBadgeDraft({ id: "", name: "", description: "", icon: "Medal", unlocked: false, conditionType: "completedTasks", conditionValue: 1 });
-    }
-    await load();
-  };
-
   const postLedger = async (type: PointLedger["type"], points: number, reason: string) => {
     if (posting) return;
     setPosting(true);
@@ -944,8 +889,8 @@ function App() {
   const importBackup = async (file: File, mode: "overwrite" | "merge") => {
     try {
       const backup = parseBackup(await file.text());
-      const counts = [backup.tasks.length + " 项作业", backup.exams.length + " 条成绩", backup.ledger ? backup.ledger.length + " 条积分记录" : "保留现有积分记录"];
-      const warning = mode === "overwrite" ? "将覆盖当前家庭的数据，空列表也会覆盖原记录。建议先导出现有备份。确认继续吗？" : "要把这些记录合并到当前家庭吗？";
+      const counts = [backup.tasks.length + " 项作业", backup.exams.length + " 条成绩", backup.badges.length + " 枚勋章", backup.ledger ? backup.ledger.length + " 条积分记录" : "保留现有积分记录"];
+      const warning = mode === "overwrite" ? "将覆盖当前家庭的数据，空列表也会覆盖原记录。建议先导出现有备份。确认继续吗？" : "要把这些记录合并到当前家庭吗？同 ID 的勋章和积分流水将保留当前记录。";
       if (!window.confirm(counts.join("，") + "。\n" + warning)) return;
       if (syncing.current || importing.current) return setNotice("正在同步，请稍后重试。");
       importing.current = true;
@@ -954,10 +899,10 @@ function App() {
         await restoreCloudBackup(familyCode, backup, mode);
       } finally {
         importing.current = false;
+        await load();
         setRestoring(false);
       }
       setNotice("备份已导入");
-      await load();
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "导入失败，请检查当前数据后重试。");
     }
@@ -1054,15 +999,19 @@ function App() {
   }
 
 
-  const unlocked = state.badges.filter((badge) => badge.unlocked).sort((a, b) => (b.unlockedAt ?? "").localeCompare(a.unlockedAt ?? ""));
-  const progress = (badge: Badge) => Math.max(0, badgeStats[badge.conditionType] ?? 0) / Math.max(1, badge.conditionValue);
-  const nextBadge = state.badges.filter((badge) => !badge.unlocked).sort((a, b) => progress(b) - progress(a))[0];
-  const featured = nextBadge ?? unlocked[0];
-  const BadgeIcon = featured ? getBadgeIcon(featured.icon) : Trophy;
+  const wall = { badges: state.badges, stats: badgeStats, pinned, ledger: state.ledger, familyCode };
+  const visitBadges = (filter: BadgeFilter = "all") => {
+    setBadgeFilter(filter);
+    setImportDate(null);
+    setActiveTab("badges");
+    window.scrollTo(0, 0);
+  };
   const heroDate = parseLocalDate(currentDate);
 
   return (
     <main className="app-shell min-h-screen text-slate-900" data-theme={theme}>
+      {!restoring && <BadgeCelebration wall={wall} hidden={!!(study.focus || study.sheetOpen || importDate || taskToDelete || repeatTaskAction)}
+        onVisit={() => visitBadges("earned")} />}
       {notice && <button role="status" className="app-notice" onClick={() => setNotice("")}>{notice}<X size={16} /></button>}
       {restoring && <div className="fixed inset-0 z-[90] grid place-items-center bg-slate-950/60 text-lg font-bold text-white" role="status">正在恢复备份，请勿关闭页面…</div>}
       <div className="study-space" inert={!!(restoring || study.focus || study.sheetOpen || taskToDelete || repeatTaskAction)}>
@@ -1073,6 +1022,7 @@ function App() {
               <button key={id} className={activeTab === id ? "nav-button nav-button-active" : "nav-button"}
                 aria-current={activeTab === id && !importDate ? "page" : undefined} disabled={savingTask} onClick={() => {
                   setImportDate(null);
+                  if (id === "badges") setBadgeFilter("all");
                   setActiveTab(id);
                   window.scrollTo(0, 0);
                 }}>
@@ -1100,7 +1050,7 @@ function App() {
               config={settingsDraft.baiduOcr} onSave={saveImports} onClose={() => setImportDate(null)} />
           ) : <>
           {activeTab === "dashboard" && userRole === "student" && (
-            <ChildHome study={study} tasks={todayTasks} pending={outstanding} history={state.tasks} subjects={subjects}
+            <ChildHome goal={<BadgeGoal wall={wall} student onVisit={() => visitBadges()} />} study={study} tasks={todayTasks} pending={outstanding} history={state.tasks} subjects={subjects}
               name={state.settings.childName} onPhoto={() => setImportDate(currentDate)}
               onManual={() => showPlans(true)} onPlans={() => showPlans()} />
           )}
@@ -1155,28 +1105,7 @@ function App() {
                 )}
                 {outstanding.length > 3 && <button className="more-tasks" onClick={() => showPlans()}>还有 {outstanding.length - 3} 项待完成<ChevronRight size={16} /></button>}
               </section>
-              <section className="home-card badge-goal app-panel shadow-soft">
-                <div className="home-heading">
-                  <h2><Medal size={22} />{nextBadge ? "下一枚勋章" : "我的勋章"}</h2>
-                  <button onClick={() => setActiveTab("badges")}>全部勋章<ChevronRight size={17} /></button>
-                </div>
-                {featured ? (
-                  <div className="goal-content">
-                    <div className="goal-intro">
-                      <span><BadgeIcon size={32} /></span>
-                      <div>
-                        <h3>{featured.name}</h3>
-                        <p>{featured.unlocked ? "已解锁全部勋章" : "解锁奖励 +" + getBadgeRewardPoints(featured) + " 积分"}</p>
-                      </div>
-                    </div>
-                    <div className="goal-progress">
-                      <span>{getBadgeConditionLabel(featured.conditionType)}</span>
-                      <b>{featured.unlocked ? "已达成" : (badgeStats[featured.conditionType] ?? 0) + " / " + featured.conditionValue}</b>
-                    </div>
-                    <div className="hero-track"><i style={{ width: (featured.unlocked ? 100 : Math.min(100, progress(featured) * 100)) + "%" }} /></div>
-                  </div>
-                ) : <p className="home-empty">还没有勋章，请家长设置一个小目标。</p>}
-              </section>
+              <BadgeGoal wall={wall} onVisit={() => visitBadges()} />
               <TotalHistory tasks={state.tasks} date={currentDate} study={study} onRemove={requestDeleteTask} />
               <ScoreTrend exams={state.exams} subjects={visibleSubjects} />
             </div>
@@ -1599,104 +1528,9 @@ function App() {
           )}
 
           {activeTab === "badges" && (
-            <div className="space-y-5">
-              <Header title="成就星图" subtitle="看得见进度、拿得到积分，每个小进步都有回应。" />
-              {userRole === "parent" && (
-                <Panel title={editingBadgeId ? "修改勋章规则" : "添加勋章规则"}>
-                  {!editingBadgeId && (
-                    <div className="achievement-templates">
-                      <div className="achievement-guide">
-                        <Sparkles size={22} />
-                        <div><strong>成就会自动奖励积分</strong><span>奖励分值会根据目标难度自动计算，解锁只发放一次。</span></div>
-                      </div>
-                      <p>从模板开始</p>
-                      <div className="achievement-template-grid">
-                        {badgeTemplates.map((template) => {
-                          const TemplateIcon = getBadgeIcon(template.icon);
-                          return (
-                            <button
-                              type="button"
-                              key={template.name}
-                              onClick={() => setBadgeDraft({ ...template, id: "", unlocked: false })}
-                            >
-                              <TemplateIcon size={20} />
-                              <span><strong>{template.name}</strong><small>{getBadgeConditionLabel(template.conditionType)} · {template.conditionValue}</small></span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                  <div className="badge-form">
-                    <input className="input" placeholder="勋章名称" value={badgeDraft.name} onChange={(event) => setBadgeDraft({ ...badgeDraft, name: event.target.value })} />
-                    <select className="input" value={badgeDraft.conditionType} onChange={(event) => setBadgeDraft({ ...badgeDraft, conditionType: event.target.value })}>
-                      {badgeConditionOptions.map((item) => (
-                        <option key={item.value} value={item.value}>{item.label}</option>
-                      ))}
-                    </select>
-                    <NumberInput value={badgeDraft.conditionValue} suffix="目标" onChange={(value) => setBadgeDraft({ ...badgeDraft, conditionValue: value })} />
-                    <button className="primary-button" onClick={saveBadge}>
-                      <Save size={20} /> {editingBadgeId ? "更新" : "添加"}
-                    </button>
-                  </div>
-                  <div className="achievement-reward-preview">
-                    <Star size={18} /> 达成后自动获得 <strong>+{getBadgeRewardPoints(badgeDraft)} 积分</strong>
-                  </div>
-                  <textarea
-                    className="input mt-3 min-h-24 w-full py-3"
-                    placeholder="勋章说明，例如：连续一周认真完成学习计划"
-                    value={badgeDraft.description}
-                    onChange={(event) => setBadgeDraft({ ...badgeDraft, description: event.target.value })}
-                  />
-                  <div className="icon-picker">
-                    {badgeIconOptions.map((item) => {
-                      const Icon = item.icon;
-                      const selected = (badgeDraft.icon ?? "Medal") === item.name;
-                      return (
-                        <button className={selected ? "icon-choice icon-choice-active" : "icon-choice"} key={item.name} onClick={() => setBadgeDraft({ ...badgeDraft, icon: item.name })} title={item.label}>
-                          <Icon size={20} />
-                          <span>{item.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </Panel>
-              )}
-              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-                {state.badges.map((badge) => {
-                  const BadgeIcon = getBadgeIcon(badge.icon);
-                  const current = badgeStats[badge.conditionType] ?? 0;
-                  const progress = badge.unlocked ? 100 : Math.min(100, Math.round((current / Math.max(1, badge.conditionValue)) * 100));
-                  return (
-                    <article className={`badge-card ${badge.unlocked ? "badge-unlocked" : ""}`} key={badge.id}>
-                      <div className="achievement-card-heading">
-                        <span><BadgeIcon size={34} /></span>
-                        <em>{badge.unlocked ? "已达成" : `+${getBadgeRewardPoints(badge)} 积分`}</em>
-                      </div>
-                      <h3>{badge.name}</h3>
-                      <p>{badge.description}</p>
-                      <div className="achievement-progress-label">
-                        <strong>{badge.unlocked ? "已解锁" : getBadgeConditionLabel(badge.conditionType)}</strong>
-                        <span>{badge.unlocked ? "目标达成" : `${Math.min(current, badge.conditionValue)} / ${badge.conditionValue}`}</span>
-                      </div>
-                      <div className="achievement-progress" role="progressbar" aria-label={`${badge.name}进度`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
-                        <i style={{ width: `${progress}%` }} />
-                      </div>
-                      {userRole === "parent" && (
-                        <div className="mt-3 flex gap-2">
-                          <button className="secondary-button flex-1" onClick={() => editBadge(badge)}>
-                            <Pencil size={18} /> 修改
-                          </button>
-                          <button className="icon-button" onClick={() => removeBadge(badge.id)} aria-label="删除勋章">
-                            <Trash2 size={18} />
-                          </button>
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-            </div>
+            <BadgeWall wall={wall} filter={badgeFilter} setFilter={setBadgeFilter} parent={userRole === "parent"} startDate={state.settings.badgeStartDate}
+              points={state.points} onPin={pinBadge} reload={load}
+              onRewards={() => { setActiveTab("rewards"); window.scrollTo(0, 0); }} />
           )}
 
           {activeTab === "rewards" && (
@@ -2212,14 +2046,6 @@ function NumberInput({ value, onChange, suffix, className = "" }: { value: numbe
 
 function getRewardIcon(iconName?: string) {
   return rewardIconOptions.find((item) => item.name === iconName)?.icon ?? Gift;
-}
-
-function getBadgeIcon(iconName?: string) {
-  return badgeIconOptions.find((item) => item.name === iconName)?.icon ?? Medal;
-}
-
-function getBadgeConditionLabel(conditionType: string) {
-  return badgeConditionOptions.find((item) => item.value === conditionType)?.label ?? "目标";
 }
 
 function sortTasks(tasks: Task[], sort: TaskSort, subjects: Subject[]) {

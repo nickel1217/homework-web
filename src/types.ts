@@ -51,6 +51,10 @@ export type Badge = {
   icon: string;
   unlocked: boolean;
   unlockedAt?: string;
+  /** Cloud award in progress. A retry finishes the same award, never a new one. */
+  awardingAt?: string;
+  /** Missing means suggested points, zero means recognition without points. */
+  rewardPoints?: number;
   conditionType: string;
   conditionValue: number;
 };

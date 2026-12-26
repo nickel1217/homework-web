@@ -127,14 +127,23 @@ test("task transitions compare the previous timer, status and points before upda
 });
 
 test("a badge writes its reward only once and reports whether a refresh is needed", async (t) => {
-  const calls = mockCloud(t);
-  const badge = { id: "first", conditionType: "completedTasks", conditionValue: 1, name: "第一颗星", unlocked: false };
+  const calls = mockCloud(t, ({ method }) => method === "PATCH"
+    ? Response.json([{ id: "first" }]) : new Response(null, { status: 204 }));
+  const badge = { id: "first", conditionType: "completedTasks", conditionValue: 1, name: "第一颗星", icon: "Star", description: "", unlocked: false };
   const done = [{ ...task, status: "completed" }];
   assert.equal(await refreshCloudBadges("demo", [], [badge]), false);
   assert.equal(await refreshCloudBadges("demo", done, [{ ...badge, unlocked: true }]), false);
   assert.equal(calls.length, 0);
   assert.equal(await refreshCloudBadges("demo", done, [badge]), true);
-  assert.equal(calls[0].body[0].id, "badge-reward:demo:first");
-  assert.match(calls[0].prefer, /resolution=ignore-duplicates/);
-  assert.equal(calls[1].query.unlocked, "eq.false");
+  assert.deepEqual(calls.map(c => c.method), ["PATCH", "POST", "PATCH"]);
+  assert.equal(calls[1].body[0].id, "badge-reward:demo:first");
+  assert.equal(calls[1].body[0].points, 2);
+  assert.match(calls[1].prefer, /resolution=ignore-duplicates/);
+  for (const { query } of [calls[0], calls[2]]) {
+    assert.equal(query.unlocked, "eq.false");
+    assert.equal(query.unlocked_at, "is.null");
+  }
+  assert.equal(calls[2].query.description, "eq." + calls[0].body.description);
+  assert.equal(calls[2].body.unlocked, true);
+  assert.equal(calls[2].body.description, "");
 });

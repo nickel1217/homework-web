@@ -373,20 +373,14 @@ button:disabled {
     @apply bg-green-100 text-green-700;
   }
 
-  .badge-card,
   .reward-card {
     @apply rounded-[28px] bg-white p-5 shadow-soft;
   }
 
   .reward-form,
-  .badge-form,
   .ledger-form {
     @apply grid gap-3;
     grid-template-columns: minmax(0, 1fr) minmax(120px, 160px) minmax(120px, 140px) minmax(120px, 140px);
-  }
-
-  .badge-form {
-    grid-template-columns: minmax(0, 1fr) minmax(180px, 1.1fr) minmax(120px, 150px) minmax(120px, 140px);
   }
 
   .ledger-form {
@@ -415,35 +409,16 @@ button:disabled {
     @apply opacity-60;
   }
 
-  .badge-card svg,
   .reward-card svg {
     @apply text-slate-400;
   }
 
-  .badge-card h3,
   .reward-card h3 {
     @apply mt-3 text-2xl font-black;
   }
 
-  .badge-card p,
   .reward-card p {
     @apply mt-2 min-h-12 text-slate-600;
-  }
-
-  .badge-card > span {
-    @apply mt-4 inline-flex rounded-full bg-slate-100 px-3 py-1 font-black text-slate-600;
-  }
-
-  .badge-unlocked {
-    @apply bg-yellow-50;
-  }
-
-  .badge-unlocked svg {
-    @apply text-yellow-500;
-  }
-
-  .badge-unlocked > span {
-    @apply bg-yellow-200 text-yellow-900;
   }
 
   .ledger-row {
@@ -464,7 +439,6 @@ button:disabled {
 
   @media (max-width: 920px) {
     .reward-form,
-    .badge-form,
     .ledger-form,
     .ledger-filter {
       grid-template-columns: 1fr;
@@ -554,7 +528,6 @@ body {
 .metric,
 .row-card,
 .exam-card,
-.badge-card,
 .reward-card {
   background-color: var(--theme-surface);
 }
@@ -692,75 +665,6 @@ body {
   box-shadow: 0 0 0 3px var(--theme-soft-strong);
 }
 
-
-.achievement-templates { margin-bottom: 1rem; }
-.achievement-templates > p { margin: 0.9rem 0 0.55rem; color: #64748b; font-size: 0.8rem; font-weight: 900; }
-
-.achievement-guide {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-  border-radius: 1rem;
-  background: var(--theme-soft);
-  padding: 0.8rem 1rem;
-  color: var(--theme-ink);
-}
-
-.achievement-guide svg { flex: 0 0 auto; }
-.achievement-guide div { display: flex; flex-direction: column; }
-.achievement-guide strong { font-weight: 900; }
-.achievement-guide span { margin-top: 0.1rem; font-size: 0.8rem; font-weight: 700; }
-
-.achievement-template-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
-  gap: 0.55rem;
-}
-
-.achievement-template-grid button {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  min-height: 3.4rem;
-  border: 2px solid #e2e8f0;
-  border-radius: 1rem;
-  background: #f8fafc;
-  padding: 0.55rem 0.7rem;
-  color: #475569;
-  text-align: left;
-  transition: 150ms ease;
-}
-
-.achievement-template-grid button:hover { border-color: var(--theme-soft-strong); background: var(--theme-soft); color: var(--theme-ink); }
-.achievement-template-grid button > span { display: flex; min-width: 0; flex-direction: column; }
-.achievement-template-grid strong { font-weight: 900; }
-.achievement-template-grid small { color: #64748b; font-size: 0.7rem; font-weight: 700; }
-
-.achievement-reward-preview {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  margin-top: 0.7rem;
-  border-radius: 999px;
-  background: #fffbeb;
-  padding: 0.4rem 0.7rem;
-  color: #a16207;
-  font-size: 0.82rem;
-  font-weight: 800;
-}
-
-.achievement-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.achievement-card-heading > span { display: grid; width: 3.25rem; height: 3.25rem; place-items: center; border-radius: 1rem; background: var(--theme-soft); }
-.achievement-card-heading > span svg { color: var(--theme-primary); }
-.achievement-card-heading em { border-radius: 999px; background: #fffbeb; padding: 0.35rem 0.65rem; color: #a16207; font-size: 0.75rem; font-style: normal; font-weight: 900; }
-
-.achievement-progress-label { display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; margin-top: 1rem; font-size: 0.78rem; }
-.achievement-progress-label strong { color: #475569; font-weight: 900; }
-.achievement-progress-label span { color: #64748b; font-weight: 800; }
-.achievement-progress { height: 0.65rem; overflow: hidden; margin-top: 0.4rem; border-radius: 999px; background: #e2e8f0; }
-.achievement-progress i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--theme-primary), #f59e0b); transition: width 250ms ease; }
-
-.badge-unlocked { background: linear-gradient(145deg, #fffbeb, var(--theme-surface)); }
 
 @media (max-width: 640px) {
   .theme-picker:not(.theme-picker-expanded) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
