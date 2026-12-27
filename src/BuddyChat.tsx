@@ -10,7 +10,7 @@ type Props = { profile: CompanionProfile; context: BuddyContext; config: BuddyCo
 export function BuddyChat(props: Props) {
   const [open, setOpen] = useState(false);
   const {level,remaining}=companionProgress(props.profile.days.length);
-  if (level===1) return <div className="buddy-lock"><LockKeyhole size={16}/>再学 {remaining} 天，破壳后就能聊天</div>;
+  if (level===1) return <div className="buddy-lock"><LockKeyhole size={16}/>再学 {remaining} 天，破壳后解锁神秘技能</div>;
   return <>
     <button type="button" className="buddy-open" aria-haspopup="dialog" onClick={() => setOpen(true)}>
       <MessageCircleMore size={19} aria-hidden/> 和我聊天 <span>AI</span>
