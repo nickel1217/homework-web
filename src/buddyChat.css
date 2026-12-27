@@ -1,0 +1,105 @@
+.buddy-stack { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:1fr; gap:.4rem; min-width:0; }
+.buddy-open {
+  display:flex; align-items:center; justify-content:center; gap:.45rem; min-height:44px;
+  color:var(--theme-ink); background:var(--theme-soft); border-radius:16px; font-weight:850;
+}
+.buddy-open span, .buddy-dialog h2 small {
+  white-space:nowrap; color:var(--theme-ink); background:white; border-radius:12px;
+  padding:.13rem .48rem; font-size:.78rem; line-height:1.5; vertical-align:middle; font-weight:800;
+}
+.buddy-open:hover { background:var(--theme-soft-strong); }
+.buddy-dialog {
+  margin:auto; width:min(95vw,35rem); height:min(94dvh,43rem); max-height:96dvh; max-width:98vw;
+  border:0; border-radius:25px; padding:0; overflow:hidden; color:#203354;
+  text-align:left; font-size:1rem; line-height:1.5; background:#fff;
+}
+.buddy-dialog[open] { display:grid; grid-template: auto minmax(0,1fr) auto / minmax(0,1fr); }
+.buddy-dialog::backdrop { background:#13203d9e; backdrop-filter:blur(3px); }
+body:has(.buddy-dialog[open]) { overflow:hidden; }
+.buddy-open:focus-visible, .buddy-dialog button:focus-visible, .buddy-dialog textarea:focus-visible {
+  outline:3px solid var(--theme-primary); outline-offset:2px;
+}
+.buddy-dialog header {
+  display:flex; align-items:center; gap:.7rem; padding:.7rem 1rem;
+  background:linear-gradient(120deg,var(--theme-soft),white); border-bottom:1px solid #e4ebf5;
+}
+.buddy-dialog header > div { flex:1; min-width:0; }
+.buddy-dialog h2 { font-size:1.15rem; font-weight:900; color:var(--theme-ink); overflow-wrap:anywhere; }
+.buddy-face { display:block; border:2px solid white; border-radius:50%; width:62px; flex:none; }
+.buddy-face .star-friend { width:100%; overflow:visible; }
+.buddy-dialog header p { font-size:.82rem; font-weight:700; color:#485873; margin-top:.15rem; }
+.buddy-scroll {
+  background:linear-gradient(180deg,#fff,var(--theme-bg)); overflow-y:auto;
+  overscroll-behavior:contain; padding:1rem 1.15rem;
+}
+.buddy-welcome { text-align:center; padding:.45rem 0 1.1rem; }
+.buddy-welcome .star-friend { width:clamp(84px,16dvh,132px); margin:auto; }
+.buddy-welcome h3 { margin:.35rem 0; font-size:1.25rem; font-weight:900; color:var(--theme-ink); }
+.buddy-welcome p { color:#54627a; font-size:.9rem; font-weight:650; }
+.buddy-log { display:flex; flex-direction:column; gap:.85rem; }
+.buddy-log p {
+  align-self:flex-start; padding:.72rem .95rem; max-width:88%; border:1px solid #e1e7f3;
+  border-radius:4px 19px 19px; background:white; font-weight:650; line-height:1.65;
+  overflow-wrap:anywhere; white-space:pre-wrap; box-shadow:0 2px 5px #27345908;
+}
+.buddy-log p[data-who=user] {
+  align-self:flex-end; color:var(--theme-ink); background:var(--theme-soft);
+  border-color:var(--theme-soft-strong); border-radius:19px 4px 19px 19px;
+}
+.buddy-thinking { color:var(--theme-ink); }
+.buddy-thinking span { display:inline-flex; gap:.25rem; margin:0 0 .1rem .4rem; }
+.buddy-thinking i { width:6px; height:6px; border-radius:50%; background:var(--theme-primary); }
+.buddy-ideas { display:grid; gap:.6rem; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.buddy-log:not(:empty) + .buddy-ideas { margin-top:1rem; }
+.buddy-ideas button {
+  display:flex; align-items:center; justify-content:center; gap:.5rem; min-height:48px; padding:.3rem;
+  border:1px solid var(--theme-soft-strong); border-radius:15px; background:white;
+  color:var(--theme-ink); font-weight:800; box-shadow:0 2px 0 var(--theme-soft);
+}
+.buddy-ideas svg { color:var(--theme-primary); }
+.buddy-ideas button:hover, .buddy-more[aria-expanded=true] { background:var(--theme-soft); }
+.buddy-error, .buddy-limit { text-align:center; font-size:.92rem; font-weight:750; margin-top:.8rem; overflow-wrap:anywhere; }
+.buddy-error { color:#ac2146; }
+.buddy-dialog footer { padding:.75rem 1rem; border-top:1px solid #e4ebf5; }
+.buddy-dialog form { display:flex; gap:.5rem; align-items:center; }
+.buddy-dialog textarea {
+  width:100%; flex:1; min-width:0; font:inherit; font-weight:600; padding:.45rem .8rem; resize:none;
+  background:#f6f8fc; border-radius:15px; border:1px solid #d8e0ed; line-height:1.35;
+}
+.buddy-dialog form button { flex:none; width:46px; min-height:46px; padding:0; display:grid; place-items:center; border-radius:15px; }
+.buddy-more { color:var(--theme-primary); background:var(--theme-bg); }
+.buddy-dialog footer p { margin-top:.4rem; text-align:center; color:#52617a; font-size:.8rem; font-weight:600; }
+@media(max-width:450px) {
+  .buddy-dialog header, .buddy-dialog footer, .buddy-scroll { padding:.65rem; }
+  .buddy-dialog header { gap:.45rem; }
+  .buddy-face { width:48px; }
+  .buddy-ideas { gap:.5rem; }
+  .buddy-ideas button { font-size:.9rem; gap:.3rem; }
+  .buddy-dialog header p, .buddy-dialog footer p { font-size:.75rem; }
+}
+@media(max-height:540px) {
+  .buddy-dialog { height:97dvh; max-height:97dvh; width:min(97vw,45rem); border-radius:18px; }
+  .buddy-dialog header, .buddy-dialog footer { padding:.25rem .85rem; }
+  .buddy-face { width:44px; }
+  .buddy-dialog header > div { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 .65rem; }
+  .buddy-dialog header p { margin:0; }
+  .buddy-welcome { padding:0 0 .7rem; }
+  .buddy-welcome .star-friend { display:none; }
+  .buddy-welcome h3 { margin:0; font-size:1rem; }
+  .buddy-scroll { padding:.5rem .75rem; }
+  .buddy-ideas { grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:.4rem; }
+  .buddy-ideas button { min-height:44px; font-size:.89rem; }
+  .buddy-dialog textarea { height:45px; }
+  .buddy-dialog footer p { margin-top:.15rem; }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .buddy-face[data-mood=think] .star-friend { animation:buddy-tilt 1.7s ease-in-out infinite; }
+  .buddy-face[data-mood=cheer] .star-friend { animation:buddy-cheer .65s ease-in-out 2; }
+  .buddy-face[data-mood=smile] .star-friend, .buddy-face[data-mood=calm] .star-friend { animation:buddy-nod 1.1s ease-in-out; }
+  .buddy-thinking i { animation:buddy-cheer .8s ease-in-out infinite; }
+  .buddy-thinking i:nth-child(2) { animation-delay:.1s; }
+  .buddy-thinking i:nth-child(3) { animation-delay:.2s; }
+  @keyframes buddy-tilt { 35%,65% { transform:rotate(-12deg); } }
+  @keyframes buddy-cheer { 40% { transform:translateY(-6px) rotate(8deg); } 75% { transform:rotate(-5deg); } }
+  @keyframes buddy-nod { 45% { transform:translateY(3px) scale(1.04,.93); } }
+}

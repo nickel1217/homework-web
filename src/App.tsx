@@ -63,6 +63,10 @@ import { elapsedSeconds, formatClock, getTaskDueDate, getTaskElapsedMinutes, toE
 import "./workspace.css";
 import { loadOcrPreferences, type OcrDraftTask } from "./ocr";
 import { OcrSettings } from "./OcrSettings";
+import { BuddyChat } from "./BuddyChat";
+import { BuddySettings } from "./BuddySettings";
+import { buddyKey, buddySubjects, loadBuddy } from "./buddy";
+import { wishProgress } from "./redemptions";
 import { HomeworkImport } from "./HomeworkImport";
 import { ChildHome, StudyDialog, TotalHistory } from "./Study";
 import { useStudyController } from "./useStudyController";
@@ -231,6 +235,14 @@ function App() {
   const [statsDate, setStatsDate] = useState(today());
   const [statsRange, setStatsRange] = useState<"day" | "week" | "month">("week");
   const [ocrConfig, setOcrConfig] = useState(() => loadOcrPreferences(familyCode));
+  const [buddy, setBuddy] = useState(() => loadBuddy(familyCode));
+  useEffect(()=>{
+    const refresh=(event:StorageEvent)=>{
+      if (event.key===null || event.key===buddyKey(familyCode)) setBuddy(loadBuddy(familyCode));
+    };
+    window.addEventListener("storage",refresh);
+    return ()=>window.removeEventListener("storage",refresh);
+  },[familyCode]);
   const [taskToDelete, setTaskToDelete] = useState<Task | null>(null);
   const [repeatTaskAction, setRepeatTaskAction] = useState<RepeatTaskAction | null>(null);
   const [editingRepeatSeriesFrom, setEditingRepeatSeriesFrom] = useState<string | null>(null);
@@ -1048,7 +1060,16 @@ function App() {
   const widgets = <>
     <TimerReview tasks={state.tasks} familyCode={familyCode} today={currentDate} onFix={onFix} />
     <div className="home-motivation">
-      <Companion profile={state.settings.companion} today={currentDate} disabled={syncFailed} onSave={onCompanion}/>
+      <div className="buddy-stack">
+        <Companion profile={state.settings.companion} today={currentDate} disabled={syncFailed} onSave={onCompanion}/>
+        {buddy && state.settings.companion && <BuddyChat key={JSON.stringify([buddy.daily,buddy.minutes,buddy.tutor,buddy.fun])}
+          profile={state.settings.companion} config={buddy} context={{
+            minutes:studyMinutesToday, done:completedToday.length, pending:outstanding.length,
+            focus:!!study.running, days:state.settings.companion.days.length, points:state.points,
+            wishGap:wishProgress(state.rewards,state.points,state.settings.wishId)?.gap,
+            subjects:buddySubjects(outstanding.map(t=>({category:t.category,minutes:getTaskPlannedMinutesForDate(t,currentDate)}))),
+          }}/>}
+      </div>
       <WishGoal rewards={state.rewards} points={state.points} wishId={state.settings.wishId}
         parent={userRole==="parent"} ledger={state.ledger} onVisit={()=>{setActiveTab("rewards");window.scrollTo(0,0);}}/>
     </div>
@@ -1780,6 +1801,9 @@ function App() {
                     onClick={()=>restoreSnapshot(s)}>恢复</button>
                 </div>)}
               </Panel>
+              {userRole==="parent" && <Panel title="AI 伙伴">
+                <BuddySettings family={familyCode} current={buddy} savedCode={ocrConfig.accessCode} onChange={setBuddy}/>
+              </Panel>}
               <Panel title="拍照识别">
                 <OcrSettings familyCode={familyCode} current={ocrConfig} onSave={setOcrConfig} />
               </Panel>
