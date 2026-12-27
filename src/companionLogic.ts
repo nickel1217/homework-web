@@ -1,4 +1,4 @@
-import { isStudyDate, isStudyTimestamp, isTotalSession } from "./studyData.ts";
+import { isStudyDate, isStudyTimestamp, countsAsTask } from "./studyData.ts";
 import { localDay, midnightAfter, savedRanges } from "./studyLogic.ts";
 import type { Task } from "./types";
 
@@ -74,7 +74,7 @@ export function growCompanion(profile: CompanionProfile, tasks: Task[], now = Da
   };
   for (const task of tasks) {
     const ended = Date.parse(task.endTime ?? "");
-    if (task.status === "completed" && !isTotalSession(task) && birth < ended && ended <= now) {
+    if (task.status === "completed" && countsAsTask(task) && birth < ended && ended <= now) {
       earned.add(localDay(ended));
     }
     for (const range of savedRanges(task)) addRange(Date.parse(range.start), Date.parse(range.end));

@@ -12,6 +12,9 @@ import type { Subject, Task } from "./types";
 import type { StudyController } from "./useStudyController";
 import "./study.css";
 
+import { goalFor, isLong } from "./longPlan";
+import { QuotaInfo } from "./LongPlans";
+
 type Base = { book:NotebookBook; study: StudyController; pending: Task[]; history: Task[] };
 
 function useClock(delay: number) {
@@ -71,6 +74,7 @@ export function ChildHome({ book, study, goal, pending, tasks, history, name, su
           <div>
             <p>{active ? "正在学习" : first?.status === "paused" ? "上次暂停" : combined ? "只记总时间" : pending.length ? "先做这一项" : "作业本准备好了吗？"}</p>
             <h3>{first?.title ?? (combined ? "写完一起打勾" : "拍照或粘贴作业")}</h3>
+            {first && isLong(first) && <p>{first.description}</p>}
             {active ? <StudyClock task={active} /> : <span>{combined ? "不分科目，休息时点暂停" : pending.length ? "做完点一下，接着做下一项" : "自动分科，检查后一次添加"}</span>}
           </div>
           <button className="primary-button" onClick={start} disabled={study.busy}>
@@ -95,7 +99,8 @@ export function ChildHome({ book, study, goal, pending, tasks, history, name, su
         {[...pending, ...tasks.filter(t => t.status === "completed")].map(t => (
           <div key={t.id} className="today-line">
             <span className="today-subject" style={{ "--subject": subjects.find(s => s.name === t.category)?.color ?? "var(--theme-primary)" } as React.CSSProperties}>{t.category}</span>
-            <div><h3>{t.title}</h3><p>{t.status === "completed" ? "已完成" : t.status === "running" ? "进行中" : "计划 " + openingPlan(creditedTasks([t])[0],localDay(now)) + " 分钟"}</p></div>
+            <div><h3>{t.title}</h3><p>{isLong(t) && t.description+" · "}{t.status === "completed" ? "已完成" : t.status === "running" ? "进行中" : "计划 " + openingPlan(creditedTasks([t])[0],localDay(now)) + " 分钟"}</p>
+              {isLong(t) && <QuotaInfo planner={study.planner} task={t}/>}</div>
             {t.status === "completed" ? <CircleCheck className="text-green-600" /> : !combined &&
               <button className="secondary-button" disabled={study.busy} onClick={() => void study.start(t)}>
                 {t.status === "running" ? "查看" : t.status === "paused" ? "继续" : "先做这个"}
@@ -159,20 +164,21 @@ function StudyPanel({book,study,pending,history}:Base) {
   const [nextId, setNextId] = useState("");
   const upcoming = next.find(t=>t.id===nextId) ?? next[0];
   const pause = task?.status === "paused";
-  const autoNext = !!task && !total && !pause && task.status === "running" && pending.some(t=>t.id===task.id) && !!upcoming;
+  const goal=task && goalFor(study.planner,task);
+  const autoNext = !!task && !goal && !total && !pause && task.status === "running" && pending.some(t=>t.id===task.id) && !!upcoming;
   const points = task ? completionPoints(task,localDay(Date.now())) : 0;
   const close = study.close;
   useEffect(() => {
-    const onEscape = (e: KeyboardEvent) => { if (e.key === "Escape" && !busy) close(); };
+    const onEscape = (e: KeyboardEvent) => { if (e.key === "Escape" && !busy && !study.progress) close(); };
     window.addEventListener("keydown",onEscape);
     return () => window.removeEventListener("keydown",onEscape);
-  }, [busy,close]);
+  }, [busy,close,study.progress]);
   const record = () => { study.dismiss(); setEditTime(true); study.setSheetOpen(true); };
   const back = () => { if (!task) close(); else {study.setSheetOpen(false); setChoosing(false);} };
   return <div className="study-modal">
     <section className="focus-card shadow-soft" role="dialog" aria-modal="true" aria-label="学习计时">
       <button autoFocus className="focus-close" aria-label="收起专注窗口" onClick={close} disabled={busy}><X size={19}/>收起</button>
-      {study.sheetOpen ? <RecordSheet book={book} study={study} pending={pending} history={history} back={back} editTime={editTime}/> :
+      {study.sheetOpen ? <RecordSheet book={book} study={study} pending={pending.filter(t=>!isLong(t))} history={history} back={back} editTime={editTime}/> :
         choosing ? <>
           <h2>想先做哪一项？</h2>
           <div className="switch-list">
@@ -182,6 +188,7 @@ function StudyPanel({book,study,pending,history}:Base) {
         </> : task && <>
           <p>{total ? "只记总时间" : task.category}{!!points && " · 完成 " + (points > 0 ? "+" : "") + points + " 积分"}</p>
           <h2>{task.title}</h2>
+          {goal && <QuotaInfo planner={study.planner} task={task}/>}
           {task.description && <div className="mt-2 whitespace-pre-wrap text-slate-600">{task.description}</div>}
           {reminder && <div className="gentle-check" role="alert">
             <strong>{total ? "今天写得怎么样了？" : "这项作业已经写完了吗？"}</strong>
@@ -202,10 +209,11 @@ function StudyPanel({book,study,pending,history}:Base) {
               study.dismiss(); setEditTime(false); study.setSheetOpen(true);
             }}><Check size={20}/>结束学习</button>
               : <button className="success-button" disabled={busy} onClick={()=>study.complete(task,autoNext ? upcoming : undefined)}>
-                <Check size={20}/>{autoNext?"完成，下一项":"完成"}
+                <Check size={20}/>{goal?"今日完成":autoNext?"完成，下一项":"完成"}
               </button>}
           </div>
           <div className="kid-shortcuts">
+            {goal && <button disabled={busy} onClick={()=>study.log(goal)}>记录进度</button>}
             {!total && next.length > 0 && <button disabled={busy} onClick={()=>{study.dismiss();setChoosing(true);}}>换一个</button>}
             {!pause && <button disabled={busy} onClick={record}>{total ? "调整时间" : "补记时间"}</button>}
             {autoNext && <button disabled={busy} onClick={()=>study.complete(task)}>完成后停下</button>}
@@ -222,7 +230,7 @@ function RecordSheet({study,pending,history,back,editTime}: Base & {back:()=>voi
   const paused = current?.status === "paused";
   const [combined, setCombined] = useState(current ? isTotalSession(current) : pending.length === 0);
   const primary = current && !isTotalSession(current) ? current : undefined;
-  const choices = primary ? [primary, ...pending.filter(t=>t.id!==primary.id)] : pending;
+  const choices = primary ? [primary, ...pending.filter(t=>!isLong(primary) && t.id!==primary.id)] : pending;
   const [ids,setIds] = useState<string[]>(primary ? [primary.id] : !combined && pending.length ? [pending[0].id] : []);
   const selected = ids.map(id=>choices.find(t=>t.id===id)).filter((t):t is Task=>!!t);
   const from = live ? runningStart(current) : opened - 15 * 60000;
@@ -247,6 +255,12 @@ function RecordSheet({study,pending,history,back,editTime}: Base & {back:()=>voi
     || allocation.reduce((a,b)=>a+b,0) !== duration);
   const save = () => {
     if (localDay(Date.now()) !== localDay(opened)) return back();
+    if (current && isLong(current)) {
+      const goal=goalFor(study.planner,current);
+      if (goal && !paused) void study.recordLongTime(current,start,end)?.then(ok=>{if (ok) {study.setSheetOpen(false); study.log(goal,true);}});
+      else if (goal) study.log(goal,true);
+      return;
+    }
     void study.record({start,end,current: live || paused ? current : undefined,total:combined,selected,allocation:split?allocation:undefined,estimated: !paused && changed});
   };
 
@@ -273,7 +287,7 @@ function RecordSheet({study,pending,history,back,editTime}: Base & {back:()=>voi
       {error && <p className="record-error" role="alert">{error}</p>}
       {!combined && !error && <p className="record-note">本段共 {duration} 分钟 · 补录会标为估算</p>}
     </>}
-    {!!choices.length && <>
+    {!!choices.length && !(current && isLong(current)) && <>
       <h3>{combined ? "哪些做完了？（可不选）" : "这段时间完成了哪些作业？"}</h3>
       <div className="record-options">
         {choices.map(t=>{
@@ -296,7 +310,7 @@ function RecordSheet({study,pending,history,back,editTime}: Base & {back:()=>voi
     <div className="study-main-actions">
       <button className="secondary-button" disabled={busy} onClick={back}>返回</button>
       <button className="primary-button" disabled={busy || !!error || invalidSum || missing} onClick={save}>
-        {busy ? "正在保存…" : combined ? "保存总时间" : "确认完成"}
+        {busy ? "正在保存…" : combined ? "保存总时间" : current && isLong(current) ? "保存用时并核对进度" : "确认完成"}
       </button>
     </div>
     {!live && !paused && (combined || selected.length===1) && (
@@ -305,7 +319,7 @@ function RecordSheet({study,pending,history,back,editTime}: Base & {back:()=>voi
       </button>
     )}
     {live && <button className="back-start" disabled={busy || !!error} onClick={async()=>{
-      if (await study.pause(current,end,true)) back();
+      if (await study.pause(current,end,true,start)) back();
     }}>从 {localClock(end)} 开始休息</button>}
   </div>;
 }

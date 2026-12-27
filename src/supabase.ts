@@ -2,6 +2,7 @@ import { createClient } from "@supabase/supabase-js";
 import { validCompanion, type CompanionProfile } from "./companionLogic.ts";
 import { encodeLedgerReason, decodeLedgerReason, validRedemptionRow } from "./redemptions.ts";
 import { validateBackup } from "./backup.ts";
+import { blankPlanner, isLong, validatePlanner, type Planner, type PlanWrite } from "./longPlan.ts";
 import { decodeStudyData, encodeStudyData } from "./studyData.ts";
 import { allBasicEarned, badgeProgress, isCollectionBadge, decodeBadgeDetails, encodeBadgeDetails, getBadgeRewardPoints, nextKey, seriesAwards, validBadge } from "./badgeRules.ts";
 export { getBadgeRewardPoints, getBadgeStats, type BadgeStats } from "./badgeRules.ts";
@@ -87,6 +88,26 @@ const defaultSubjects: Array<Omit<SubjectRow, "family_code">> = [
   { id: "reading", name: "阅读", color: "#f59e0b", show_on_home: true, sort_order: 5 },
   { id: "other", name: "其他", color: "#0d9488", show_on_home: false, sort_order: 6 },
 ];
+
+async function fetchPlanner(family:string):Promise<Planner> {
+  const {data,error}=await supabase.rpc("homework_planner",{family});
+  if (error) throw error;
+  return data ?? blankPlanner();
+}
+
+export async function savePlanWrite(family:string, write:PlanWrite):Promise<boolean> {
+  const rows=(tasks:Task[])=>tasks.map(t=>toTaskRow(family,t));
+  const {data,error}=await supabase.rpc("homework_plan_write",{
+    family,previous:write.previous,planner:write.planner,originals:rows(write.before),replacements:rows(write.after),
+  });
+  if (error) throw error;
+  return data===true;
+}
+
+export async function fetchFamily(family:string):Promise<BackupData> {
+  const [snapshot,planner]=await Promise.all([fetchCloudData(family),fetchPlanner(family)]);
+  return {...snapshot,planner:validatePlanner(planner,snapshot.tasks)};
+}
 
 export async function fetchCloudData(familyCode: string): Promise<BackupData> {
   const [tasks, exams, badges, rewards, ledger, settings, subjects, taskDailyPlans] = await Promise.all([
@@ -466,7 +487,7 @@ export async function restoreCloudBackup(familyCode: string, input: BackupData, 
   // Check and materialize every row before issuing even the first destructive request.
   const backup = validateBackup(input);
   const tables: Record<string, object[]> = {
-    family_tasks: backup.tasks.map((task) => toTaskRow(familyCode, task)),
+    family_tasks: backup.tasks.filter(task=>!isLong(task)).map((task) => toTaskRow(familyCode, task)),
     family_exams: backup.exams.map((exam) => toExamRow(familyCode, exam)),
     family_badges: backup.badges.map((badge) => toBadgeRow(familyCode, badge)),
     family_rewards: backup.rewards.map((reward) => toRewardRow(familyCode, reward)),
@@ -508,6 +529,23 @@ export async function restoreCloudBackup(familyCode: string, input: BackupData, 
       targetIds.add(local.id);
       return local;
     });
+  }
+  if (backup.planner) {
+    const current=await fetchFamily(familyCode);
+    const prior=current.planner!;
+    let planner=backup.planner;
+    let after=backup.tasks.filter(isLong);
+    if (mode==="merge") {
+      const newGoals=planner.goals.filter(g=>!prior.goals.some(x=>x.id===g.id));
+      const ids=new Set(newGoals.map(g=>g.id));
+      planner={...prior,plans:[...prior.plans,...planner.plans.filter(p=>!prior.plans.some(x=>x.id===p.id))],
+        goals:[...prior.goals,...newGoals],days:[...prior.days,...planner.days.filter(q=>ids.has(q.goal))],
+        entries:[...prior.entries,...planner.entries.filter(e=>ids.has(e.goal))]};
+      after=after.filter(t=>ids.has(t.id.split(":")[1]));
+    }
+    const saved=await savePlanWrite(familyCode,{previous:prior.revision,planner:{...planner,revision:crypto.randomUUID()},
+      before:mode==="overwrite"?current.tasks.filter(isLong):[],after,label:"恢复长期作业"});
+    if (!saved) throw Error("长期作业有变化，请刷新后重试。");
   }
   if (mode === "overwrite") {
     await Promise.all([...Object.keys(tables), "family_task_deletions"].map((table) => deleteFamilyRows(table, familyCode)));
@@ -702,7 +740,9 @@ async function upsertRows(table: string, rows: object[], ignoreDuplicates = fals
 }
 
 async function deleteFamilyRows(table: string, familyCode: string) {
-  const { error } = await supabase.from(table).delete().eq("family_code", familyCode);
+  let query = supabase.from(table).delete().eq("family_code", familyCode);
+  if (table==="family_tasks") query=query.not("id","like","long:%");
+  const { error } = await query;
   if (error) throw error;
 }
 

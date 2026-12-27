@@ -1,0 +1,68 @@
+.lp-tabs, .lp-week, .lp-actions, .lp-step, .lp-meter, .lp-modal header, .lp-modal footer {
+  display:flex; align-items:center; gap:10px; min-width:0;
+}
+.lp-tabs { background:#e8eef7; border-radius:8px; width:fit-content; padding:4px; gap:4px; }
+.lp-tabs button, .lp-week button { min-height:40px; border-radius:6px; font-weight:700; color:#44546b; }
+.lp-tabs button { padding:0 18px; }
+.lp-week button { flex:1; background:#eff3f8; }
+.lp-tabs button[aria-pressed="true"], .lp-week button[aria-pressed="true"] { background:var(--theme-primary); color:white; }
+.lp-page, .lp-goal, .lp-body, .lp-preview { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; min-width:0; }
+.lp-page .plan-heading, .lp-actions, .lp-page .plan-heading > div { flex-wrap:wrap; }
+.lp-page, .lp-modal { color:#24334b; overflow-wrap:anywhere; }
+.lp-goal { border-left:4px solid var(--theme-primary); border-radius:8px; background:white; padding:20px; gap:12px; }
+.lp-goal h3, .lp-modal h2, .lp-modal h3 { font-size:1.2rem; font-weight:800; line-height:1.4; }
+.lp-actions, .lp-note, .lp-dates, .lp-info { font-size:.9rem; color:#52657c; }
+.lp-actions .pill { background:#f0f5fc; display:inline-flex; gap:6px; }
+.lp-empty { text-align:center; padding:48px 12px; color:#536680; }
+.lp-info { margin:6px 0; font-weight:600; max-width:22rem; }
+.lp-info progress, .lp-meter progress { appearance:none; display:block; width:100%; height:9px; background:#e4ecf3; border-radius:6px; overflow:hidden; accent-color:#099774; }
+.lp-info progress { height:6px; margin-top:5px; }
+.lp-meter progress { min-width:0; flex:1; }
+.lp-meter b { flex-shrink:0; }
+.lp-info progress::-webkit-progress-bar, .lp-meter progress::-webkit-progress-bar { background:#e4ecf3; }
+.lp-info progress::-webkit-progress-value, .lp-meter progress::-webkit-progress-value { background:#099774; border-radius:6px; }
+.lp-modal { width:min(560px,96vw); max-width:96vw; padding:0; margin:auto; background:white; border:none; border-radius:8px; }
+.lp-modal::backdrop { background:rgb(18 33 56 / 45%); }
+.lp-modal form { display:flex; flex-direction:column; max-height:88vh; max-height:90dvh; }
+.lp-modal header, .lp-modal footer { padding:12px 20px; justify-content:space-between; flex:none; border-bottom:1px solid #e4eaf1; }
+.lp-modal footer { justify-content:flex-end; border:0; border-top:1px solid #e4eaf1; }
+.lp-body { overflow-y:auto; overscroll-behavior:contain; scroll-padding-block:40px; padding:18px 20px; }
+.lp-modal label, .lp-modal legend { display:grid; min-width:0; gap:6px; font-size:.9rem; font-weight:700; }
+.lp-modal legend { margin-bottom:6px; }
+.lp-modal input:not([type="checkbox"]), .lp-modal select, .lp-page select {
+  width:100%; min-width:0; max-width:100%; height:46px; min-height:46px; background:#f6f9fc; border:1px solid #dae3ee;
+  font-size:1rem; color:#172e49; border-radius:8px; padding:0 10px; font-weight:500;
+}
+.lp-page select { width:auto; background:white; }
+.lp-modal input:disabled { color:#617389; background:#e8edf3; }
+.lp-modal .lp-check { display:flex; align-items:center; }
+.lp-check input { width:18px; height:18px; flex-shrink:0; }
+.lp-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.lp-step { align-items:end; justify-content:center; }
+.lp-step input { text-align:center; }
+.lp-step button { min-height:46px; }
+.lp-page summary, .lp-body summary, .lp-subtle { cursor:pointer; color:var(--theme-primary); font-weight:700; padding:7px 0; }
+.lp-subtle { margin-left:auto; color:#536680; }
+.lp-preview { padding:12px; border-radius:8px; background:#eef7fb; gap:8px; }
+.lp-warning { padding:8px 12px; background:#fff3dc; color:#974807; font-weight:600; }
+.lp-dates { overflow:auto; max-height:240px; }
+.lp-dates > div { display:grid; grid-template-columns:1fr 1.5fr 1fr; align-items:center; padding:10px 0; border-bottom:1px solid #dfe8ef; gap:5px; }
+.lp-dates > div :last-child { text-align:right; }
+@media(max-width:550px) {
+  .lp-body, .lp-modal header, .lp-modal footer, .lp-goal { padding:14px; }
+  .lp-week { gap:4px; }
+  .lp-week button { min-height:36px; }
+  .lp-dates { font-size:.8rem; }
+  .lp-goal .lp-actions button { font-size:.88rem; padding-inline:10px; }
+  .lp-pair { gap:8px; }
+  .lp-modal input[type=date] { padding:0 3px; font-size:.9rem; }
+}
+@media(max-width:365px) {
+  .lp-pair { grid-template-columns:minmax(0,1fr); }
+}
+@media(max-height:510px) {
+  .lp-modal form { max-height:96dvh; }
+  .lp-modal header, .lp-modal footer { padding:5px 16px; }
+  .lp-modal button { min-height:38px; padding-block:6px; }
+  .lp-body { padding:12px 16px; }
+}

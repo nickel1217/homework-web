@@ -33,6 +33,7 @@ const priority = { running: 0, paused: 1, pending: 2, expired: 3, completed: 4 }
 
 function taskNote(task: Task, date: string) {
   const parts = [];
+  if (task.id.startsWith("long:") && task.description) parts.push(task.description);
   const today = studyMinutesOn(task, date);
   if (today > 0) parts.push("今天已学 " + today + " 分钟");
   else if (task.totalSessionId) parts.push("已计入总时间");

@@ -6,6 +6,11 @@ export function isTotalSession(task: Task): boolean {
   return task.id?.startsWith("session:") ?? false;
 }
 
+// Rest-day progress has its own time log but is not a scheduled assignment.
+export function countsAsTask(task: Task): boolean {
+  return !isTotalSession(task) && !(task.id?.startsWith("long:") && !task.plannedMinutes);
+}
+
 export function isSessionId(value: unknown): value is string {
   return typeof value === "string" && /^session:[^\s:]+$/.test(value);
 }

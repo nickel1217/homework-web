@@ -1,4 +1,4 @@
-import { isStudyDate, isTotalSession } from "./studyData.ts";
+import { isStudyDate, countsAsTask } from "./studyData.ts";
 import { localClock, localDay, savedRanges } from "./studyLogic.ts";
 import type { ExamRecord, Task } from "./types";
 
@@ -122,7 +122,7 @@ export function extraStats(
     if (!inRange(task.startDate)) continue;
     const date = task.startDate;
     if (!first || date < first) first = date;
-    if (isTotalSession(task)) continue;
+    if (!countsAsTask(task)) continue;
     const done = task.status === "completed";
     const end = Date.parse(task.endTime ?? "");
     const endDay = Number.isFinite(end) ? localDay(end) : "";

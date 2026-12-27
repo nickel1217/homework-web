@@ -1,11 +1,12 @@
 import { validCompanion } from "./companionLogic.ts";
+import { validatePlanner } from "./longPlan.ts";
 import { validRedemption, validRedemptionRow } from "./redemptions.ts";
 import type { BackupData, PointLedger } from "./types";
 import { badgeCategories, badgeConditions, periodLabels, validBadge, validBadgePoints, validLevels } from "./badgeRules.ts";
 import { isSessionId, isStudyDate as date, isStudyTimestamp as timestamp, isTotalSession, validSegments } from "./studyData.ts";
 
 type Check = (value: unknown) => boolean;
-type Table = Exclude<keyof BackupData, "exportedAt" | "deletedTaskIds">;
+type Table = Exclude<keyof BackupData, "exportedAt" | "deletedTaskIds" | "planner">;
 type Row<K extends Table> = NonNullable<BackupData[K]>[number];
 type Rules = { [K in Table]: Record<keyof Row<K>, Check> };
 
@@ -129,6 +130,8 @@ export function validateBackup(value: unknown): BackupData {
       throw new Error(`备份中“作业”第 ${index + 1} 条的总计时设置无效。`);
     }
   }
+  if (value.planner !== undefined) backup.planner = validatePlanner(value.planner,backup.tasks);
+  else if (backup.tasks.some(t=>t.id.startsWith("long:"))) throw new Error("备份缺少长期作业计划。");
   if (value.subjects !== undefined) backup.subjects = readRows("subjects", value.subjects);
   if (value.ledger !== undefined) backup.ledger = readRows("ledger", value.ledger);
   if (value.deletedTaskIds !== undefined) {
@@ -140,7 +143,7 @@ export function validateBackup(value: unknown): BackupData {
     backup.deletedTaskIds = [...new Set(ids)];
   }
   if (text(value.exportedAt)) backup.exportedAt = value.exportedAt;
-  if (![backup.tasks, backup.exams, backup.badges, backup.rewards, backup.subjects, backup.ledger].some((rows) => rows?.length)) {
+  if (!backup.planner?.plans.length && ![backup.tasks, backup.exams, backup.badges, backup.rewards, backup.subjects, backup.ledger].some((rows) => rows?.length)) {
     throw new Error("备份中没有可恢复的学习数据，已停止导入。");
   }
   return backup;

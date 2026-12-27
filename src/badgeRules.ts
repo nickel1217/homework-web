@@ -1,5 +1,5 @@
 import { extraConditions, extraStats } from "./badgeMetrics.ts";
-import { isStudyDate, isStudyTimestamp, isTotalSession } from "./studyData.ts";
+import { isStudyDate, isStudyTimestamp, countsAsTask } from "./studyData.ts";
 import { localDay, midnightAfter } from "./studyLogic.ts";
 import { savedTime } from "./taskLogic.ts";
 import type { Badge, BadgeCategory, BadgeLevel, BadgePeriod, ExamRecord, PointLedger, Task } from "./types";
@@ -165,7 +165,7 @@ function periodStats(tasks:Task[], exams:ExamRecord[], ledger:PointLedger[], sta
     }
     stats.studyMinutes += Math.floor(through/60000) - Math.floor(before/60000);
   }
-  const byPlan = records.filter(t=>inRange(t.startDate) && !isTotalSession(t));
+  const byPlan = records.filter(t=>inRange(t.startDate) && countsAsTask(t));
   const planned = new Set(byPlan.map(t=>t.startDate));
   for (const t of byPlan) {
     if (t.status !== "completed" || (t.endTime && localDay(Date.parse(t.endTime)) > today)) planned.delete(t.startDate);
@@ -282,7 +282,7 @@ function activeDates(tasks: Task[], startDate: string) {
   };
   for (const task of tasks) {
     const endDate = task.endTime ? localDay(Date.parse(task.endTime)) : task.startDate;
-    if (task.status === "completed" && !isTotalSession(task) && endDate >= startDate) days.add(endDate);
+    if (task.status === "completed" && countsAsTask(task) && endDate >= startDate) days.add(endDate);
     const legacyDay = !task.segments && task.status === "completed" ? endDate : task.startDate;
     add(legacyDay, savedTime(task).legacyMinutes * 60000);
     for (const range of task.segments ?? []) {
@@ -324,7 +324,7 @@ export function getBadgeStats(tasks: Task[], exams: ExamRecord[] = [], ledger: P
   const inRange = (date:string)=>date <= today && (!startDate || date >= startDate);
   const current = tasks.filter(t=>t.startDate <= today && (!t.endTime || localDay(Date.parse(t.endTime)) <= today));
   const records = current.filter(t=>inRange(t.startDate));
-  const scopedTasks = records.filter((task) => !isTotalSession(task));
+  const scopedTasks = records.filter(countsAsTask);
   const scopedExams = exams.filter(e=>inRange(e.examDate));
   const scopedLedger = ledger.filter(row=>inRange(localDay(Date.parse(row.createdAt))));
   const completedTasks = scopedTasks.filter((task) => task.status === "completed").length;

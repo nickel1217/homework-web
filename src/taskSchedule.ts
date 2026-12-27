@@ -1,4 +1,4 @@
-import { isTotalSession } from "./studyData.ts";
+import { countsAsTask } from "./studyData.ts";
 import { localDay, studyMinutesOn } from "./studyLogic.ts";
 import { getTaskDueDate, savedTime } from "./taskLogic.ts";
 import type { Task } from "./types";
@@ -13,7 +13,7 @@ export function multiDay(task: Task) {
 }
 
 export function overdue(task: Task, today: string) {
-  return !isTotalSession(task) && task.status !== "completed" && getTaskDueDate(task) < today;
+  return !task.id?.startsWith("long:") && countsAsTask(task) && task.status !== "completed" && getTaskDueDate(task) < today;
 }
 
 export function visibleOn(task: Task, day: string) {
@@ -48,7 +48,7 @@ export function dailyPlan(task: Task, day: string, today = localDay(Date.now()))
 export function taskDay(task: Task, day: string, today: string, aggregate: boolean, now = Date.now()) {
   const minutes = studyMinutesOn(task, day, now);
   const empty = { minutes, planned: 0, total: 0, completed: 0 };
-  if (isTotalSession(task) || !visibleOn(task, day)) return empty;
+  if (!countsAsTask(task) || !visibleOn(task, day)) return empty;
   const done = completedDay(task);
   const due = getTaskDueDate(task);
   const active = today < task.startDate ? task.startDate : today < due ? today : due;

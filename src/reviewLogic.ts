@@ -1,4 +1,4 @@
-import { isStudyDate, isTotalSession } from "./studyData.ts";
+import { countsAsTask, isStudyDate, isTotalSession } from "./studyData.ts";
 import { localClock, localDay, midnightAfter, savedRanges, studyMinutesOn } from "./studyLogic.ts";
 import type { Badge, ExamRecord, PointLedger, Task } from "./types";
 
@@ -96,7 +96,7 @@ export function reviewDays(data: ReviewData, start: string, end: string) {
     for (const date of touched) {
       const day = days.get(date)!;
       const done = completed === date;
-      if (!total && (done || (date >= task.startDate && date <= last))) {
+      if (countsAsTask(task) && (done || (date >= task.startDate && date <= last))) {
         day.work.push({ task, done });
         if (done) day.completed++;
       }

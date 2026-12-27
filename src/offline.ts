@@ -1,11 +1,13 @@
-import { addCloudTasks, addCloudLedger, updateCloudTaskIfUnchanged } from "./supabase.ts";
+import { addCloudTasks, addCloudLedger, savePlanWrite, updateCloudTaskIfUnchanged } from "./supabase.ts";
+import { applyPlan, type PlanWrite } from "./longPlan.ts";
 import { localDay } from "./studyLogic.ts";
 import type { BackupData, PointLedger, Task } from "./types";
 
 export type Changes = Parameters<typeof updateCloudTaskIfUnchanged>[2];
 type Operation = {
+  plan?:undefined;
   id:string; before?:Task; after:Task; change?:Changes; credit?:PointLedger;
-};
+} | {id:string; plan:PlanWrite; after:Pick<Task,"id"|"title">; before?:never; change?:never; credit?:never};
 const key = (family:string)=>"homework-pending-v1:"+family;
 export function pendingWrites(family:string):Operation[] {
   const queue = JSON.parse(localStorage.getItem(key(family)) || "[]");
@@ -27,6 +29,10 @@ export function queueNew(family:string, tasks:Task[]) {
   append(family,tasks.map(after=>({id:crypto.randomUUID(),after})));
 }
 
+export function queuePlan(family:string,plan:PlanWrite) {
+  append(family,[{id:plan.planner.revision,plan,after:{id:"planner",title:plan.label}}]);
+}
+
 export function queuePatch(family:string, before:Task, change:Changes, credit?:PointLedger) {
   const after = JSON.parse(JSON.stringify({...before,...change},(_,v)=>v===null?undefined:v)) as Task;
   append(family,[{id:crypto.randomUUID(),before,after,change,credit}]);
@@ -37,16 +43,23 @@ export function discardPending(family:string, ids:string[]) {
 }
 
 export function applyPending(snapshot:BackupData, items:Operation[]):BackupData {
-  const tasks = new Map(snapshot.tasks.map(t=>[t.id,t]));
+  let planner=snapshot.planner;
+  let tasks = new Map(snapshot.tasks.map(t=>[t.id,t]));
   const ledger = new Map(snapshot.ledger?.map(e=>[e.id,e]));
   const deleted = new Set(snapshot.deletedTaskIds);
-  for (const {after,credit} of items) {
+  for (const op of items) {
+    if (op.plan) {
+      tasks=new Map(applyPlan([...tasks.values()],op.plan).map(t=>[t.id,t]));
+      planner=op.plan.planner;
+      continue;
+    }
+    const {after,credit}=op;
     // The downloadable local version must include records deleted elsewhere.
     deleted.delete(after.id);
     tasks.set(after.id,after);
     if (credit) ledger.set(credit.id,credit);
   }
-  return {...snapshot,deletedTaskIds:[...deleted],tasks:[...tasks.values()],ledger:[...ledger.values()]};
+  return {...snapshot,planner,deletedTaskIds:[...deleted],tasks:[...tasks.values()],ledger:[...ledger.values()]};
 }
 
 function sameTask(a:Task,b:Task) {
@@ -65,6 +78,14 @@ export async function flushPending(family:string, cloud:BackupData, deleted:Set<
   const queue = pendingWrites(family);
   for (let i=0; i<queue.length; i++) {
     const op = queue[i];
+    if (op.plan) {
+      if (!await savePlanWrite(family,op.plan)) return {changed,conflict:op};
+      for (const item of op.plan.before) tasks.delete(item.id);
+      for (const item of op.plan.after) tasks.set(item.id,item);
+      discardPending(family,[op.id]);
+      changed=true;
+      continue;
+    }
     const {before,after,credit,change} = op;
     const current = tasks.get(after.id);
     if (deleted.has(after.id)) return {changed,conflict:op};
@@ -81,7 +102,7 @@ export async function flushPending(family:string, cloud:BackupData, deleted:Set<
         while (batch.length<100 && i+1<queue.length) {
           const next = queue[i+1];
           const id = next.after.id;
-          if (next.before || next.credit || tasks.has(id) || deleted.has(id) || ids.has(id)) break;
+          if (next.plan || next.before || next.credit || tasks.has(id) || deleted.has(id) || ids.has(id)) break;
           ids.add(id);
           batch.push(next);
           i++;

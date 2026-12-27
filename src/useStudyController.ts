@@ -6,8 +6,10 @@ import { closeRun, intervalError, localDay, makeSession, reminderDue, runningSta
 import { completionPoints, elapsedSeconds, getTaskDueDate } from "./taskLogic";
 import { remainingMinutes } from "./estimate";
 import type { Task } from "./types";
+import { goalFor, isLong, type Goal, type Planner } from "./longPlan";
 
 type Options = {
+  planner: Planner;
   familyCode: string;
   tasks: Task[];
   pending: Task[];
@@ -28,7 +30,12 @@ export type RecordDraft = {
   estimated: boolean;
 };
 
-export function useStudyController({ familyCode, tasks, pending, busy, setBusy, load, notify, enabled }: Options) {
+export function useStudyController({ planner, familyCode, tasks, pending, busy, setBusy, load, notify, enabled }: Options) {
+  const [progress,setProgress]=useState<{goal:Goal;finish:boolean;date:string;revision:string}|null>(null);
+  function log(goal:Goal,finish=false) {
+    dismiss();
+    setProgress({goal,finish,date:localDay(Date.now()),revision:planner.revision});
+  }
   const [focusId, setFocusId] = useState<string | null>(null);
   const [reminder, setReminder] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -126,6 +133,7 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
 
   function start(task?: Task, ago?: number, fromPicker = false) {
     const target = task ?? total;
+    if (target && isLong(target) && target.startDate!==localDay(Date.now())) return notify("请从今天的长期作业开始计时。");
     if (target?.status === "running") {
       setFocusId(target.id);
       return;
@@ -149,15 +157,27 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
     });
   }
 
-  function pause(task: Task, end = Date.now(), estimated = false) {
+  function pause(task: Task, end = Date.now(), estimated = false, start = runningStart(task)) {
     if (task.status !== "running") return;
     return perform(task.id, () => {
-      patch(task, guardRun(task,end) ?? closeRun(task, end, false, runningStart(task), estimated));
+      patch(task, guardRun(task,end) ?? closeRun(task, end, false, start, estimated));
     });
+  }
+
+  function recordLongTime(task:Task, start:number, end:number) {
+    if (!isLong(task) || task.startDate!==localDay(Date.now()) || task.status==="completed") return;
+    const error=intervalError(tasks,start,end,Date.now(),task.id);
+    if (error) {notify(error);return;}
+    return perform(task.id,()=>patch(task,closeRun(task,end,false,start,true)));
   }
 
   function complete(task: Task, next?: Task) {
     if (task.status === "completed" || isTotalSession(task)) return;
+    if (isLong(task)) {
+      const goal=goalFor(planner,task);
+      if (!goal || task.startDate!==localDay(Date.now())) return notify("请刷新今天的作业。");
+      return log(goal,true);
+    }
     return perform(task.id, () => {
       const now = Date.now();
       const stopped = guardRun(task,now);
@@ -178,6 +198,7 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
   }
 
   function record({start, end, current, total: combined, selected, allocation, estimated}: RecordDraft) {
+    if (selected.some(isLong) || (current && isLong(current))) return notify("长期作业请单独记录进度。");
     const now = Date.now();
     const live = current?.status === "running";
     const date = localDay(end);
@@ -212,7 +233,7 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
     });
   }
 
-  return { focus, running, total, start, pause, complete, record, close, dismiss, stillStudying, reminder, open: setFocusId,
+  return { planner, progress, setProgress, log, recordLongTime, focus, running, total, start, pause, complete, record, close, dismiss, stillStudying, reminder, open: setFocusId,
     sheetOpen, setSheetOpen, busy: !!busy };
 }
 

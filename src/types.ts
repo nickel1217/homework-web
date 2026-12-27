@@ -129,6 +129,7 @@ export type AppSettings = {
 };
 
 export type BackupData = {
+  planner?: import("./longPlan").Planner;
   tasks: Task[];
   deletedTaskIds?: string[];
   exams: ExamRecord[];

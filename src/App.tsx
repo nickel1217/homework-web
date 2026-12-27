@@ -53,7 +53,9 @@ import { buildRepeatSeriesTasks, extendRepeats, reschedule, seriesFrom, seriesId
 import { creditedTasks, guardRun } from "./timerCare";
 import { LearningReview } from "./LearningReview";
 import { useNotebook } from "./Notebook";
-import { applyPending, cachedFamily, discardPending, flushPending, pendingWrites, queueNew, queuePatch, remember, safeSnapshot } from "./offline";
+import { applyPending, cachedFamily, discardPending, flushPending, pendingWrites, queuePlan, queueNew, queuePatch, remember, safeSnapshot } from "./offline";
+import { blankPlanner, closedDay, finished, goalFor, isLong, rollForward, type PlanWrite } from "./longPlan";
+import { LongPlans, ProgressDialog, QuotaInfo } from "./LongPlans";
 import { ScoreTrend } from "./ScoreTrend";
 import { ParentOverview } from "./ParentOverview";
 import { BuddyUsage } from "./BuddyUsage";
@@ -70,7 +72,7 @@ import { wishProgress, redemptionGroups } from "./redemptions";
 import { HomeworkImport } from "./HomeworkImport";
 import { ChildHome, StudyDialog, TotalHistory } from "./Study";
 import { useStudyController } from "./useStudyController";
-import { isTotalSession } from "./studyData";
+import { countsAsTask } from "./studyData";
 import { studyMinutesOn, studyRanges } from "./studyLogic";
 import {
   addCloudExam,
@@ -82,7 +84,7 @@ import {
   deleteCloudTask,
   deleteCloudTaskDailyPlans,
   ensureCloudSeedData,
-  fetchCloudData,
+  fetchFamily as fetchCloudData, savePlanWrite,
   fetchCloudTaskDeletionIds,
   getPointBalance,
   refreshCloudBadges,
@@ -181,6 +183,9 @@ function App() {
   const [taskFormError, setTaskFormError] = useState("");
   const [savingTask, setSavingTask] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>("dashboard");
+  const [longView,setLongView]=useState(false);
+  const [planner,setPlanner]=useState(blankPlanner);
+  const planLock=useRef(false);
   const [state, setState] = useState<AppState>({
     tasks: [],
     exams: [],
@@ -275,6 +280,7 @@ function App() {
   const book = useNotebook(familyCode,currentDate);
 
   function display(data:BackupData) {
+    setPlanner(data.planner??blankPlanner());
     const settings = data.settings[0] ?? {id:"default",childName:"小朋友",badgeStartDate:today()};
     const deleted = new Set(data.deletedTaskIds ?? []);
     setDeletedTaskIds(deleted);
@@ -326,6 +332,12 @@ function App() {
       const active = () => data.tasks.filter(t=>!deletions.has(t.id));
       if (await reconcileTasks(active())) data = await fetchCloudData(familyCode);
       if (version !== syncVersion.current) return;
+      const roll=rollForward(data.planner??blankPlanner(),active(),today());
+      if (roll) {
+        await savePlanWrite(familyCode,roll);
+        data=await fetchCloudData(familyCode);
+        if (version !== syncVersion.current) return;
+      }
       const verified = creditedTasks(active());
       const [planned, unlocked] = await Promise.all([
         ensureDailyTaskPlans(verified),
@@ -373,6 +385,21 @@ function App() {
       }
     }
   };
+
+  async function saveLong(write:PlanWrite) {
+    if (busyTaskId || planLock.current) throw Error("正在保存，请稍候。");
+    if (write.previous!==planner.revision || conflict || currentDate!==today()) throw Error("计划或日期已变更，请刷新后重试。");
+    planLock.current=true;
+    setBusyTaskId("planner");
+    try {
+      queuePlan(familyCode,write);
+      await load();
+      setNotice(pendingWrites(familyCode).length?"长期作业已在本机暂存，等待同步。":"已保存「"+write.label+"」");
+    } finally {
+      planLock.current=false;
+      setBusyTaskId(null);
+    }
+  }
 
   const ensureRepeatInstances = async (tasks: Task[], deletedTaskIds: Set<string>) => {
     const creates = extendRepeats(tasks, deletedTaskIds, today());
@@ -475,11 +502,12 @@ function App() {
 
   const verifiedTasks = useMemo(() => creditedTasks(state.tasks), [state.tasks]);
   const verifiedById = useMemo(()=>new Map(verifiedTasks.map(t=>[t.id,t])),[verifiedTasks]);
-  const overdueTasks = state.tasks.filter(t => overdue(t, currentDate));
-  const todayTasks = state.tasks.filter(t => !isTotalSession(t) && visibleOn(t, currentDate));
+  const lateGoals=planner.goals.filter(g=>!g.archived && g.end<currentDate && !finished(planner,g));
+  const overdueCount=state.tasks.filter(t=>overdue(t,currentDate)).length+lateGoals.length;
+  const todayTasks = state.tasks.filter(t => countsAsTask(t) && visibleOn(t, currentDate));
   const outstanding = sortTasks(todayTasks.filter((task) => task.status !== "completed"), "status", state.subjects);
   const study = useStudyController({
-    familyCode, tasks: state.tasks, pending: outstanding, busy: busyTaskId, setBusy: setBusyTaskId,
+    planner, familyCode, tasks: state.tasks, pending: outstanding, busy: busyTaskId, setBusy: setBusyTaskId,
     load, notify: setNotice, enabled: !!userRole && !restoring && !importDate && !taskToDelete && !repeatTaskAction,
   });
   const subjects = state.subjects.length > 0 ? state.subjects : fallbackSubjects;
@@ -491,7 +519,7 @@ function App() {
   const filteredTasks = sortTasks(
     state.tasks.filter(
       (task) =>
-        !isTotalSession(task) && (onlyOverdue ? overdue(task,currentDate) : visibleOn(task,selectedTaskDate)) &&
+        countsAsTask(task) && (onlyOverdue ? overdue(task,currentDate) : visibleOn(task,selectedTaskDate)) &&
         (!hideCompletedTasks || task.status !== "completed") &&
         (taskSubjectFilter === "全部学科" || task.category === taskSubjectFilter) &&
         (taskTypeFilter === "全部类别" || task.assignmentType === taskTypeFilter) &&
@@ -579,6 +607,7 @@ function App() {
   };
 
   const showPlans = (add = false) => {
+    setLongView(false);
     resetTaskFilters();
     setSelectedTaskDate(today());
     setTaskForm(add ? "manual" : null);
@@ -932,6 +961,7 @@ function App() {
 
   function currentBackup():BackupData {
     return {
+      planner,
       tasks: state.tasks.filter((task) => !deletedTaskIds.has(task.id)),
       deletedTaskIds: [...deletedTaskIds],
       exams: state.exams,
@@ -1065,9 +1095,9 @@ function App() {
 
   const widgets = <>
     <TimerReview tasks={state.tasks} today={currentDate} onFix={onFix} />
-    {!!overdueTasks.length && <button className="overdue-link" onClick={()=>{
+    {!!overdueCount && <button className="overdue-link" onClick={()=>{
       showPlans(); setOnlyOverdue(true);
-    }}><Clock size={20}/>逾期未完成 · {overdueTasks.length} 项<span>查看清单</span></button>}
+    }}><Clock size={20}/>逾期未完成 · {overdueCount} 项<span>查看清单</span></button>}
     <div className="home-motivation">
       <div className="buddy-stack">
         <Companion profile={state.settings.companion} today={currentDate} disabled={syncFailed} onSave={onCompanion}/>
@@ -1142,7 +1172,7 @@ function App() {
             </div>
           )}
           {importDate ? (
-            <HomeworkImport date={importDate} initialDrafts={importPlan?.drafts} subjects={subjects} history={verifiedTasks.filter(t => !isTotalSession(t))}
+            <HomeworkImport date={importDate} initialDrafts={importPlan?.drafts} subjects={subjects} history={verifiedTasks.filter(t => countsAsTask(t) && !isLong(t))}
               config={ocrConfig} onSave={saveImports} onClose={() => setImportDate(null)} />
           ) : <>
           {activeTab === "dashboard" && userRole === "student" && (
@@ -1152,7 +1182,7 @@ function App() {
           )}
           {activeTab === "dashboard" && userRole === "parent" && (
             <div className="home-grid">
-              <ParentOverview name={state.settings.childName || "小朋友"} date={currentDate} tasks={verifiedTasks.filter(t=>!isTotalSession(t) && visibleOn(t,currentDate))}
+              <ParentOverview name={state.settings.childName || "小朋友"} date={currentDate} tasks={verifiedTasks.filter(t=>countsAsTask(t) && visibleOn(t,currentDate))}
                 done={completedToday.length} minutes={studyMinutesToday} points={state.points}
                 pendingRewards={redemptionGroups(state.ledger).pending.length} subjects={subjects}
                 onPlans={()=>showPlans()} onAdd={()=>showPlans(true)} onScan={()=>{setImportDate(today());window.scrollTo(0,0);}}
@@ -1168,6 +1198,12 @@ function App() {
 
           {activeTab === "tasks" && (
             <div className="space-y-5">
+              <div className="lp-tabs" role="group" aria-label="计划类型">
+                <button aria-pressed={!longView} onClick={()=>setLongView(false)}>每日作业</button>
+                <button aria-pressed={longView} onClick={()=>setLongView(true)}>长期作业</button>
+              </div>
+              {longView ? <LongPlans planner={planner} tasks={state.tasks} today={currentDate} subjects={subjects}
+                parent={userRole==="parent"} study={study} save={saveLong}/> : <>
               <div className="plan-heading">
                 <h2>学习计划</h2>
                 <div>
@@ -1287,7 +1323,7 @@ function App() {
                   <button className="secondary-button" onClick={() => {setOnlyOverdue(false);setSelectedTaskDate(today());}}>今天</button>
                   <button className={onlyOverdue?"primary-button":"secondary-button"} aria-pressed={onlyOverdue} onClick={()=>{
                     resetTaskFilters();setOnlyOverdue(!onlyOverdue);
-                  }}>逾期未完成 {overdueTasks.length}</button>
+                  }}>逾期未完成 {overdueCount}</button>
                   <button className={hideCompletedTasks ? "primary-button" : "secondary-button"} aria-pressed={hideCompletedTasks} onClick={() => {
                     if (!hideCompletedTasks && taskStatusFilter === "completed") setTaskStatusFilter("全部状态");
                     setHideCompletedTasks(!hideCompletedTasks);
@@ -1303,7 +1339,7 @@ function App() {
                   ))}
                 </div>
                 <details className="plan-filters">
-                  <summary>{onlyOverdue ? "全部日期 · 逾期未完成 " + filteredTasks.length + " 项" : "筛选和排序 · 当前已完成 " + selectedDateCompleted + " / " + filteredTasks.length + " 项"}</summary>
+                  <summary>{onlyOverdue ? "全部日期 · 逾期未完成 " + (filteredTasks.length+lateGoals.length) + " 项" : "筛选和排序 · 当前已完成 " + selectedDateCompleted + " / " + filteredTasks.length + " 项"}</summary>
                 <div className="mt-3 grid gap-3 md:grid-cols-4">
                   <select className="input" value={taskSubjectFilter} onChange={(event) => setTaskSubjectFilter(event.target.value)}>
                     <option>全部学科</option>
@@ -1341,8 +1377,13 @@ function App() {
               </section>
               <div className="grid gap-4">
                 {!onlyOverdue && <TotalHistory tasks={state.tasks} date={selectedTaskDate} study={study} onRemove={userRole === "parent" ? requestDeleteTask : undefined} />}
+                {onlyOverdue && lateGoals.map(g=><button key={g.id} className="overdue-link" onClick={()=>setLongView(true)}>
+                  长期作业 · {g.title} · 截止 {g.end}<span>查看进度</span>
+                </button>)}
                 {filteredTasks.map((task) => {
                   const verified = verifiedById.get(task.id)!;
+                  const goal=goalFor(planner,task);
+                  const closed=goal && closedDay(planner,goal,task.startDate) && task.status!=="completed";
                   return (
                   <article className={`task-card ${task.status === "completed" ? "task-done" : ""}`} key={task.id}>
                     <div>
@@ -1351,13 +1392,15 @@ function App() {
                           {task.category}
                         </span>
                         <span className={`pill ${getTaskStatusClass(task.status)}`}>
-                          {overdue(task,currentDate) && task.status!=="running" ? "已逾期" : getTaskStatusLabel(task.status)}
+                          {closed ? "今日已收工" : overdue(task,currentDate) && task.status!=="running" ? "已逾期" : getTaskStatusLabel(task.status)}
                         </span>
                         <span className="pill status-pending">{task.assignmentType ?? "课外作业"}</span>
                         {task.repeatType !== "none" && <span className="pill status-running">重复 · {getRepeatCycleLabel(task)}</span>}
+                        {goal && <span className="pill status-running">长期 · {goal.end} 截止</span>}
                       </div>
                       <h3 className="mt-3 break-words text-xl font-black">{task.title}</h3>
                       {task.description && <p className="mt-1 whitespace-pre-wrap break-words text-slate-600">{task.description}</p>}
+                      {goal && <QuotaInfo planner={planner} task={task}/>}
                       <p className="mt-2 text-slate-600">
                         {onlyOverdue ? "原计划" : "计划"} {onlyOverdue ? task.plannedMinutes : dailyPlan(verified, selectedTaskDate)} 分钟 · {task.totalSessionId && !task.actualMinutes ? "已记入总时间" : <>{multiDay(task)?"累计已学":"已学"} {task.status === "running" ? <LiveClock task={verified} /> : getTaskElapsedMinutes(verified) + " 分钟"}{task.estimated && "（估算）"}</>}
                         {verified!==task && " · 有计时待核对"}
@@ -1373,7 +1416,9 @@ function App() {
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {task.status !== "completed" && (
+                      {goal && task.startDate===currentDate && !goal.archived && !finished(planner,goal) &&
+                        <button className="secondary-button" disabled={!!busyTaskId} onClick={()=>study.log(goal)}>记录进度</button>}
+                      {task.status !== "completed" && (!isLong(task) || (goal && !goal.archived && task.startDate===currentDate)) && (
                         <>
                           <button className={task.status === "running" ? "primary-button" : "secondary-button"} disabled={busyTaskId !== null || task.status === "running"} onClick={() => study.start(task)}>
                             {busyTaskId === task.id ? <Loader2 className="animate-spin" size={20} /> : <Clock size={20} />}
@@ -1388,10 +1433,11 @@ function App() {
                             <Target size={20} /> 专注
                           </button>
                           <button className="success-button" disabled={busyTaskId !== null} onClick={() => study.complete(task)}>
-                            {busyTaskId === task.id ? <Loader2 className="animate-spin" size={20} /> : <CheckCircle2 size={20} />} 完成
+                            {busyTaskId === task.id ? <Loader2 className="animate-spin" size={20} /> : <CheckCircle2 size={20} />} {goal?"今日完成":"完成"}
                           </button>
                         </>
                       )}
+                      {!isLong(task) && <>
                       <button className="secondary-button task-edit-button" onClick={() => requestEditTask(task)}>
                         <Pencil size={18} /> 修改
                       </button>
@@ -1400,11 +1446,13 @@ function App() {
                           {busyTaskId === task.id ? <Loader2 className="animate-spin" size={20} /> : <Trash2 size={20} />}
                         </button>
                       </span>
+                      </>}
                     </div>
                   </article>
                 );})}
-                {filteredTasks.length === 0 && <EmptyText text={onlyOverdue?"没有符合条件的逾期作业。":"这一天没有需要显示的作业。"} />}
+                {filteredTasks.length === 0 && !(onlyOverdue && lateGoals.length) && <EmptyText text={onlyOverdue?"没有符合条件的逾期作业。":"这一天没有需要显示的作业。"} />}
               </div>
+              </>}
             </div>
           )}
 
@@ -1856,6 +1904,7 @@ function App() {
         </div>
       )}
       <StudyDialog book={book} study={study} pending={outstanding} history={state.tasks} />
+      {study.progress && <ProgressDialog key={study.progress.goal.id} planner={planner} tasks={state.tasks} study={study} save={saveLong}/>}
     </main>
   );
 }
