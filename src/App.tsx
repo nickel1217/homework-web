@@ -47,7 +47,10 @@ import { BadgeGoal, BadgeWall, BadgeCelebration, type BadgeFilter } from "./Badg
 import { RewardShop, WishGoal } from "./RewardShop";
 import { Companion } from "./Companion";
 import { growCompanion, type CompanionProfile } from "./companionLogic";
-import { TimerReview } from "./TimerReview";
+import { TimerReview, TimerHistory } from "./TimerReview";
+import { completedDay, dailyPlan, multiDay, openingPlan, overdue, taskDay, visibleOn } from "./taskSchedule";
+import { buildRepeatSeriesTasks, extendRepeats, reschedule, seriesFrom, seriesId } from "./repeatSchedule";
+import { creditedTasks, guardRun } from "./timerCare";
 import { LearningReview } from "./LearningReview";
 import { useNotebook } from "./Notebook";
 import { applyPending, cachedFamily, discardPending, flushPending, pendingWrites, queueNew, queuePatch, remember, safeSnapshot } from "./offline";
@@ -68,14 +71,14 @@ import { HomeworkImport } from "./HomeworkImport";
 import { ChildHome, StudyDialog, TotalHistory } from "./Study";
 import { useStudyController } from "./useStudyController";
 import { isTotalSession } from "./studyData";
-import { closeRun, studyMinutesOn, studyRanges } from "./studyLogic";
+import { studyMinutesOn, studyRanges } from "./studyLogic";
 import {
   addCloudExam,
   addCloudLedger,
   addCloudTasks, redeemCloudReward, resolveCloudReward, saveCompanion, saveWish,
   addCloudTaskDeletion,
   DEFAULT_FAMILY_CODE,
-  deleteCloudLedger,
+  deleteCloudLedger, removeUnusedOccurrence,
   deleteCloudTask,
   deleteCloudTaskDailyPlans,
   ensureCloudSeedData,
@@ -123,7 +126,6 @@ const tabs: Array<{ id: Tab; label: string; icon: React.ElementType }> = [
 
 const palette = ["#2563eb", "#16a34a", "#f59e0b", "#9333ea", "#ef4444", "#0d9488"];
 const assignmentTypes = ["课堂作业", "课外作业"] as const;
-const defaultRepeatHorizonDays = 90;
 const examTypes = ["单元测试", "随堂测试", "月考", "期中期末考试"];
 const grades = ["一年级", "二年级", "三年级", "四年级", "五年级", "六年级", "初一", "初二", "初三", "高一", "高二", "高三"];
 const semesters = ["上学期", "下学期"];
@@ -195,6 +197,7 @@ function App() {
   const [currentDate, setCurrentDate] = useState(today());
   const [selectedTaskDate, setSelectedTaskDate] = useState(today());
   const [hideCompletedTasks, setHideCompletedTasks] = useState(false);
+  const [onlyOverdue, setOnlyOverdue] = useState(false);
   const [taskSubjectFilter, setTaskSubjectFilter] = useState("全部学科");
   const [taskTypeFilter, setTaskTypeFilter] = useState("全部类别");
   const [taskStatusFilter, setTaskStatusFilter] = useState("全部状态");
@@ -245,6 +248,7 @@ function App() {
   const [taskToDelete, setTaskToDelete] = useState<Task | null>(null);
   const [repeatTaskAction, setRepeatTaskAction] = useState<RepeatTaskAction | null>(null);
   const [editingRepeatSeriesFrom, setEditingRepeatSeriesFrom] = useState<string | null>(null);
+  const editingOccurrence = !!editingTaskId && !editingRepeatSeriesFrom && state.tasks.some(t=>t.id===editingTaskId && t.repeatType!=="none");
   const [deletedTaskIds, setDeletedTaskIds] = useState<Set<string>>(new Set());
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<AppSettings>({
@@ -272,8 +276,10 @@ function App() {
 
   function display(data:BackupData) {
     const settings = data.settings[0] ?? {id:"default",childName:"小朋友",badgeStartDate:today()};
-    setDeletedTaskIds(new Set(data.deletedTaskIds ?? []));
-    setState({tasks:data.tasks,exams:data.exams,badges:data.badges,rewards:data.rewards,
+    const deleted = new Set(data.deletedTaskIds ?? []);
+    setDeletedTaskIds(deleted);
+    const active = data.tasks.filter(t=>!deleted.has(t.id));
+    setState({tasks:active,exams:data.exams,badges:data.badges,rewards:data.rewards,
       subjects:data.subjects ?? [],ledger:data.ledger ?? [],settings,points:getPointBalance(data.ledger ?? [])});
   }
 
@@ -317,17 +323,19 @@ function App() {
       ]);
       let data = seeded || created ? await fetchCloudData(familyCode) : initial;
       if (version !== syncVersion.current) return;
-      if (await reconcileTasks(data.tasks)) data = await fetchCloudData(familyCode);
+      const active = () => data.tasks.filter(t=>!deletions.has(t.id));
+      if (await reconcileTasks(active())) data = await fetchCloudData(familyCode);
       if (version !== syncVersion.current) return;
+      const verified = creditedTasks(active());
       const [planned, unlocked] = await Promise.all([
-        ensureDailyTaskPlans(data.tasks),
-        refreshCloudBadges(familyCode, data.tasks, data.badges, data.exams, data.ledger ?? [], data.settings[0]?.badgeStartDate),
+        ensureDailyTaskPlans(verified),
+        refreshCloudBadges(familyCode, verified, data.badges, data.exams, data.ledger ?? [], data.settings[0]?.badgeStartDate),
       ]);
       if (planned || unlocked) data = await fetchCloudData(familyCode);
       if (version !== syncVersion.current) return;
       const profile = data.settings[0]?.companion;
       if (profile) {
-        const grown = growCompanion(profile,data.tasks);
+        const grown = growCompanion(profile,creditedTasks(active()));
         if (profile!==grown) {
           await saveCompanion(familyCode,profile,grown);
           data = await fetchCloudData(familyCode);
@@ -367,28 +375,7 @@ function App() {
   };
 
   const ensureRepeatInstances = async (tasks: Task[], deletedTaskIds: Set<string>) => {
-    const existingIds = new Set(tasks.map((task) => task.id));
-    const creates: Task[] = tasks.flatMap((task) => {
-      if (task.repeatType === "none" || isRepeatGeneratedInstanceTask(task)) return [];
-      return getRepeatOccurrenceDates(task, getRepeatSeriesEndDate(task)).flatMap((date) => {
-        const instanceId = getRepeatInstanceId(task, date);
-        if (existingIds.has(instanceId) || deletedTaskIds.has(instanceId)) return [];
-        existingIds.add(instanceId);
-        return {
-          ...task,
-          id: instanceId,
-          segments: undefined,
-          estimated: undefined,
-          totalSessionId: undefined,
-          status: "pending" as const,
-          actualMinutes: 0,
-          startTime: undefined,
-          endTime: undefined,
-          startDate: date,
-          createdAt: nowIso(),
-        };
-      });
-    });
+    const creates = extendRepeats(tasks, deletedTaskIds, today());
     await addCloudTasks(familyCode, creates, true);
     return creates.length;
   };
@@ -397,14 +384,14 @@ function App() {
     const date = today();
     // Freeze the clock and expire in one write so a midnight penalty never drops a session.
     const changes = tasks.flatMap((task) => {
-      const stale = task.status === "running" && task.startTime && getLocalDateFromIso(task.startTime) < date;
+      const guard = guardRun(task, Date.now());
       const expired = task.autoComplete && task.status !== "completed" && task.status !== "expired"
-        && getTaskDueDate(task) < date && (task.status !== "running" || stale);
-      if (!stale && !expired) return [];
+        && getTaskDueDate(task) < date && (task.status !== "running" || guard);
+      if (!guard && !expired) return [];
       return [async () => {
         const changed = await updateCloudTaskIfUnchanged(familyCode, task, {
-          ...(stale ? closeRun(task, Date.now(), isTotalSession(task)) : {}),
-          status: isTotalSession(task) ? "completed" : expired ? "expired" : "paused",
+          ...guard,
+          status: expired ? "expired" : guard?.status ?? "paused",
         });
         if (changed && expired && task.penaltyPoints > 0) {
           await addCloudLedger(familyCode, "adjust", -task.penaltyPoints, `未按期完成作业：${task.title}`, `penalty:${familyCode}:${task.id}`);
@@ -420,17 +407,15 @@ function App() {
     const plans = tasks
       .filter(
         (task) =>
-          isMultiDaySingleTask(task) &&
-          task.status !== "completed" &&
-          task.status !== "expired" &&
-          task.startDate <= planDate &&
-          planDate <= (task.endDate ?? task.startDate) &&
-          task.dailyPlans?.[planDate] === undefined,
+          multiDay(task) &&
+          task.startDate <= planDate && visibleOn(task, planDate) &&
+          planDate <= getTaskDueDate(task) &&
+          task.dailyPlans?.[planDate] !== openingPlan(task, planDate),
       )
       .map((task) => ({
         taskId: task.id,
         planDate,
-        plannedMinutes: Math.max(0, (task.plannedMinutes ?? 0) - (task.actualMinutes ?? 0)),
+        plannedMinutes: openingPlan(task, planDate),
       }));
     await upsertCloudTaskDailyPlans(familyCode, plans);
     return plans.length > 0;
@@ -488,7 +473,10 @@ function App() {
     }
   }, [activeTab, userRole]);
 
-  const todayTasks = state.tasks.filter((task) => !isTotalSession(task) && taskOverlapsDate(task, currentDate, deletedTaskIds));
+  const verifiedTasks = useMemo(() => creditedTasks(state.tasks), [state.tasks]);
+  const verifiedById = useMemo(()=>new Map(verifiedTasks.map(t=>[t.id,t])),[verifiedTasks]);
+  const overdueTasks = state.tasks.filter(t => overdue(t, currentDate));
+  const todayTasks = state.tasks.filter(t => !isTotalSession(t) && visibleOn(t, currentDate));
   const outstanding = sortTasks(todayTasks.filter((task) => task.status !== "completed"), "status", state.subjects);
   const study = useStudyController({
     familyCode, tasks: state.tasks, pending: outstanding, busy: busyTaskId, setBusy: setBusyTaskId,
@@ -497,22 +485,22 @@ function App() {
   const subjects = state.subjects.length > 0 ? state.subjects : fallbackSubjects;
   const visibleSubjects = useMemo(() => subjects.filter((subject) => subject.showOnHome), [subjects]);
   const visibleTabs = tabs.filter((tab) => userRole === "parent" || !["subjects", "settings"].includes(tab.id));
-  const completedToday = todayTasks.filter((task) => isTaskCompletedOnDate(task, today()));
-  const studyMinutesToday = state.tasks.reduce((sum, task) => sum + studyMinutesOn(task, currentDate), 0);
+  const completedToday = todayTasks.filter(t => completedDay(t) === currentDate);
+  const studyMinutesToday = verifiedTasks.reduce((sum, task) => sum + studyMinutesOn(task, currentDate), 0);
 
   const filteredTasks = sortTasks(
     state.tasks.filter(
       (task) =>
-        !isTotalSession(task) && taskOverlapsDate(task, selectedTaskDate, deletedTaskIds) &&
+        !isTotalSession(task) && (onlyOverdue ? overdue(task,currentDate) : visibleOn(task,selectedTaskDate)) &&
         (!hideCompletedTasks || task.status !== "completed") &&
         (taskSubjectFilter === "全部学科" || task.category === taskSubjectFilter) &&
         (taskTypeFilter === "全部类别" || task.assignmentType === taskTypeFilter) &&
-        (taskStatusFilter === "全部状态" || task.status === taskStatusFilter),
+        (taskStatusFilter === "全部状态" || (taskStatusFilter === "expired" ? overdue(task,currentDate) : task.status === taskStatusFilter)),
     ),
     taskSort,
     subjects,
   );
-  const selectedDateCompleted = filteredTasks.filter((task) => isTaskCompletedOnDate(task, selectedTaskDate)).length;
+  const selectedDateCompleted = filteredTasks.filter(t => t.status === "completed").length;
   const filteredExams = state.exams.filter(
     (exam) =>
       (examSubjectFilter === "全部学科" || exam.subject === examSubjectFilter) &&
@@ -523,8 +511,8 @@ function App() {
   const weekDays = getWeekDays(selectedTaskDate);
 
   const progress = useMemo(
-    () => badgeProgress(state.tasks, state.exams, state.ledger, state.badges, state.settings?.badgeStartDate, currentDate),
-    [state.tasks, state.exams, state.ledger, state.badges, state.settings?.badgeStartDate, currentDate],
+    () => badgeProgress(verifiedTasks, state.exams, state.ledger, state.badges, state.settings?.badgeStartDate, currentDate),
+    [verifiedTasks, state.exams, state.ledger, state.badges, state.settings?.badgeStartDate, currentDate],
   );
 
   const statsWindow = useMemo(() => getStatsWindow(statsDate, statsRange), [statsDate, statsRange]);
@@ -534,36 +522,33 @@ function App() {
     for (const day of statsDates) {
       map.set(day, { label: day.slice(5), date: day, minutes: 0, planned: 0, completed: 0, total: 0 });
     }
-    for (const task of state.tasks) {
+    for (const task of verifiedTasks) {
       for (const date of statsDates) {
         const item = map.get(date);
         if (!item) continue;
-        item.minutes += studyMinutesOn(task, date);
-        if (isTotalSession(task) || !taskOverlapsDate(task, date, deletedTaskIds)) continue;
-        item.planned += getTaskPlannedMinutesForDate(task, date);
-        item.total += getTaskTodoCountForDate(task, date);
-        if (isTaskCompletedOnDate(task, date)) item.completed += 1;
+        const contribution = taskDay(task, date, currentDate, statsRange !== "day");
+        item.minutes += contribution.minutes;
+        item.planned += contribution.planned;
+        item.total += contribution.total;
+        item.completed += contribution.completed;
       }
     }
     return [...map.values()];
-  }, [state.tasks, statsDates, deletedTaskIds]);
+  }, [verifiedTasks, statsDates, statsRange, currentDate]);
   const subjectTimeStats = useMemo(() => {
     const map = new Map<string, { label: string; date: string; subject: string; minutes: number; planned: number; completed: number; total: number }>();
-    for (const task of state.tasks) {
-      const minutes = studyMinutesOn(task, statsDate);
-      const scheduled = !isTotalSession(task) && taskOverlapsDate(task, statsDate, deletedTaskIds);
-      if (!minutes && !scheduled) continue;
+    for (const task of verifiedTasks) {
+      const { minutes, planned, completed, total } = taskDay(task, statsDate, currentDate, false);
+      if (!minutes && !total) continue;
       const item = map.get(task.category) ?? { label: task.category, date: statsDate, subject: task.category, minutes: 0, planned: 0, completed: 0, total: 0 };
       item.minutes += minutes;
-      if (scheduled) {
-        item.planned += getTaskPlannedMinutesForDate(task, statsDate);
-        item.total += getTaskTodoCountForDate(task, statsDate);
-        if (isTaskCompletedOnDate(task, statsDate)) item.completed += 1;
-      }
+      item.planned += planned;
+      item.total += total;
+      item.completed += completed;
       map.set(task.category, item);
     }
     return [...map.values()];
-  }, [state.tasks, statsDate, deletedTaskIds]);
+  }, [verifiedTasks, statsDate, currentDate]);
   const timeComparisonStats = statsRange === "day" ? subjectTimeStats : dailyTimeStats;
   const timeComparisonTitle = statsRange === "day" ? "各学科计划用时 / 实际用时" : "每日计划用时 / 实际用时";
   const completionTitle = statsRange === "day" ? "各学科完成任务" : "每日完成任务";
@@ -574,18 +559,19 @@ function App() {
 
   const categoryStats = useMemo(() => {
     const map = new Map<string, number>();
-    for (const task of state.tasks) {
+    for (const task of verifiedTasks) {
       for (const date of statsDates) {
         const minutes = studyMinutesOn(task, date);
         if (minutes) map.set(task.category, (map.get(task.category) ?? 0) + minutes);
       }
     }
     return [...map.entries()].map(([name, value]) => ({ name, value }));
-  }, [state.tasks, statsDates]);
-  const studyTimeline = useMemo(() => buildStudyTimeline(state.tasks, statsDates, deletedTaskIds), [state.tasks, statsDates, deletedTaskIds]);
+  }, [verifiedTasks, statsDates]);
+  const studyTimeline = useMemo(() => buildStudyTimeline(verifiedTasks, statsDates, deletedTaskIds), [verifiedTasks, statsDates, deletedTaskIds]);
   const filteredLedger = useMemo(() => filterLedger(state.ledger, ledgerRange, ledgerDateFrom, ledgerDateTo), [state.ledger, ledgerRange, ledgerDateFrom, ledgerDateTo]);
 
   const resetTaskFilters = () => {
+    setOnlyOverdue(false);
     setHideCompletedTasks(false);
     setTaskStatusFilter("全部状态");
     setTaskSubjectFilter("全部学科");
@@ -620,20 +606,39 @@ function App() {
     });
     setTaskFormError("");
     setSavingTask(true);
+    let selected = task.startDate;
     try {
-      if (current) {
-        const targets = editingRepeatSeriesFrom ? getRepeatSeriesTasks(current, state.tasks, editingRepeatSeriesFrom) : [current];
-        const saved = await Promise.all(targets.map((item) =>
-          updateCloudTaskIfUnchanged(familyCode, item, toEditableTaskPatch(editingRepeatSeriesFrom ? { ...task, startDate: item.startDate } : task)),
-        ));
-        if (saved.includes(false)) {
-          await load();
-          return setTaskFormError("部分作业已变动，请核对后再修改。");
+      if (current && editingRepeatSeriesFrom) {
+        if (task.startDate < editingRepeatSeriesFrom) return setTaskFormError("不能将本次及以后的作业移到更早的日期。");
+        const result = reschedule(current,task,state.tasks,deletedTaskIds,currentDate);
+        if (!result.hasDates) {
+          return setTaskFormError("所选周期内没有匹配日期，请检查星期和截止日期。");
         }
+        if (result.remove.length && !window.confirm("新周期将移除 " + result.remove.length + " 项未开始作业，已学习记录保留。确定保存吗？")) return;
+        const saved = await Promise.all(result.updates.map(({task:item,patch}) => updateCloudTaskIfUnchanged(familyCode,item,patch)));
+        if (saved.includes(false)) throw new Error("部分作业已变动，请核对后再修改。");
+        await addCloudTasks(familyCode,result.creates,true);
+        const removed = await Promise.all(result.remove.map(item=>removeUnusedOccurrence(familyCode,item)));
+        if (removed.includes(false)) throw new Error("部分作业已开始或被修改，已保留，请核对。");
+        selected = [...result.creates,...result.updates.map(u=>u.task)].map(t=>t.startDate).sort()[0] ?? selected;
+      } else if (current && current.repeatType==="none" && task.repeatType!=="none") {
+        const items = buildRepeatSeriesTasks(task);
+        if (!items.length) return setTaskFormError("所选周期内没有匹配日期，请检查星期和截止日期。");
+        selected = items[0].startDate;
+        if (!await updateCloudTaskIfUnchanged(familyCode,current,toEditableTaskPatch(items[0]))) {
+          throw new Error("作业已变动，请核对后再修改。");
+        }
+        await addCloudTasks(familyCode,items.slice(1),true);
+      } else if (current) {
+        const saved = await updateCloudTaskIfUnchanged(familyCode,current,toEditableTaskPatch(task));
+        if (!saved) throw new Error("作业已变动，请核对后再修改。");
       } else {
-        queueNew(familyCode,buildRepeatSeriesTasks(task));
+        const items = buildRepeatSeriesTasks(task);
+        if (!items.length) return setTaskFormError("所选周期内没有匹配日期，请检查星期和截止日期。");
+        queueNew(familyCode,items);
+        selected = items[0].startDate;
       }
-      setSelectedTaskDate(task.startDate);
+      setSelectedTaskDate(selected);
       resetTaskFilters();
       setTaskDraft(current ? emptyTask(currentDate) : getNextTaskDraft(taskDraft, currentDate));
       setEditingTaskId(null);
@@ -641,15 +646,16 @@ function App() {
       setTaskForm(null);
       setNotice(current ? "作业已修改" : "作业已添加");
       await load();
-    } catch {
-      setTaskFormError("保存失败，请检查网络后再试。");
+    } catch (error) {
+      setTaskFormError(error instanceof Error ? error.message : "保存失败，请检查网络后再试。");
+      await load();
     } finally {
       setSavingTask(false);
     }
   };
 
   const requestEditTask = (task: Task) => {
-    if (isRepeatRelatedTask(task, state.tasks)) {
+    if (task.repeatType !== "none") {
       setRepeatTaskAction({ action: "edit", task });
       return;
     }
@@ -689,7 +695,7 @@ function App() {
   };
 
   const requestDeleteTask = (task: Task) => {
-    if (isRepeatRelatedTask(task, state.tasks)) {
+    if (task.repeatType !== "none") {
       setRepeatTaskAction({ action: "delete", task });
       return;
     }
@@ -701,8 +707,9 @@ function App() {
     setBusyTaskId(task.id);
     try {
       setCloudStatus(`正在删除：${task.title}`);
-      const tasksToDelete = scope === "series" ? getRepeatSeriesTasks(task, state.tasks, task.startDate) : [task];
-      const deletionIds = tasksToDelete.map(getRepeatDeletionIdForTask).filter((id): id is string => Boolean(id));
+      const tasksToDelete = scope === "series" ? seriesFrom(task, state.tasks) : [task];
+      const deletionIds = tasksToDelete.filter(item=>item.repeatType !== "none").map(item=>item.id);
+      if (scope === "series") deletionIds.push("stop:" + seriesId(task));
       if (deletionIds.length > 0) {
         await Promise.all(deletionIds.map((deletionId) => addCloudTaskDeletion(familyCode, deletionId)));
         setDeletedTaskIds((current) => new Set([...current, ...deletionIds]));
@@ -1057,7 +1064,10 @@ function App() {
 
 
   const widgets = <>
-    <TimerReview tasks={state.tasks} familyCode={familyCode} today={currentDate} onFix={onFix} />
+    <TimerReview tasks={state.tasks} today={currentDate} onFix={onFix} />
+    {!!overdueTasks.length && <button className="overdue-link" onClick={()=>{
+      showPlans(); setOnlyOverdue(true);
+    }}><Clock size={20}/>逾期未完成 · {overdueTasks.length} 项<span>查看清单</span></button>}
     <div className="home-motivation">
       <div className="buddy-stack">
         <Companion profile={state.settings.companion} today={currentDate} disabled={syncFailed} onSave={onCompanion}/>
@@ -1067,7 +1077,7 @@ function App() {
             minutes:studyMinutesToday, done:completedToday.length, pending:outstanding.length,
             focus:!!study.running, days:state.settings.companion.days.length, points:state.points,
             wishGap:wishProgress(state.rewards,state.points,state.settings.wishId)?.gap,
-            subjects:buddySubjects(outstanding.map(t=>({category:t.category,minutes:getTaskPlannedMinutesForDate(t,currentDate)}))),
+            subjects:buddySubjects(outstanding.map(t=>({category:t.category,minutes:dailyPlan(verifiedById.get(t.id)!,currentDate)}))),
           }}/>}
       </div>
       <WishGoal rewards={state.rewards} points={state.points} wishId={state.settings.wishId}
@@ -1102,6 +1112,7 @@ function App() {
                 aria-current={activeTab === id && !importDate ? "page" : undefined} disabled={savingTask} onClick={() => {
                   setImportDate(null);
                   if (id === "badges") setBadgeFilter("all");
+                  if (id === "tasks") setOnlyOverdue(false);
                   setActiveTab(id);
                   window.scrollTo(0, 0);
                 }}>
@@ -1131,17 +1142,17 @@ function App() {
             </div>
           )}
           {importDate ? (
-            <HomeworkImport date={importDate} initialDrafts={importPlan?.drafts} subjects={subjects} history={state.tasks.filter(t => !isTotalSession(t))}
+            <HomeworkImport date={importDate} initialDrafts={importPlan?.drafts} subjects={subjects} history={verifiedTasks.filter(t => !isTotalSession(t))}
               config={ocrConfig} onSave={saveImports} onClose={() => setImportDate(null)} />
           ) : <>
           {activeTab === "dashboard" && userRole === "student" && (
-            <ChildHome book={book} goal={<>{widgets}<BadgeGoal wall={wall} student onVisit={() => visitBadges()} /></>} study={study} tasks={todayTasks} pending={outstanding} history={state.tasks} subjects={subjects}
+            <ChildHome book={book} goal={<>{widgets}<BadgeGoal wall={wall} student onVisit={() => visitBadges()} /></>} study={study} tasks={todayTasks} pending={outstanding} history={verifiedTasks} subjects={subjects}
               name={state.settings.childName} onPhoto={() => setImportDate(currentDate)}
               onManual={() => showPlans(true)} onPlans={() => showPlans()} />
           )}
           {activeTab === "dashboard" && userRole === "parent" && (
             <div className="home-grid">
-              <ParentOverview name={state.settings.childName || "小朋友"} date={currentDate} tasks={todayTasks}
+              <ParentOverview name={state.settings.childName || "小朋友"} date={currentDate} tasks={verifiedTasks.filter(t=>!isTotalSession(t) && visibleOn(t,currentDate))}
                 done={completedToday.length} minutes={studyMinutesToday} points={state.points}
                 pendingRewards={redemptionGroups(state.ledger).pending.length} subjects={subjects}
                 onPlans={()=>showPlans()} onAdd={()=>showPlans(true)} onScan={()=>{setImportDate(today());window.scrollTo(0,0);}}
@@ -1180,7 +1191,7 @@ function App() {
                     <Pencil size={20} />
                     <div>
                       <strong>正在修改：{taskDraft.title}</strong>
-                      <span>调整完成后，请点击下方“保存设置”。</span>
+                      <span>{editingRepeatSeriesFrom ? "修改 " + editingRepeatSeriesFrom + " 起的重复作业，保留已完成记录。" : "仅修改本次作业"}</span>
                     </div>
                   </div>
                 )}
@@ -1199,6 +1210,7 @@ function App() {
                   <NumberInput value={taskDraft.plannedMinutes ?? 0} suffix="分钟" onChange={(value) => setTaskDraft({ ...taskDraft, plannedMinutes: value })} />
                   <select
                     className="input"
+                    disabled={editingOccurrence}
                     value={taskDraft.repeatType}
                     onChange={(event) => setTaskDraft({ ...taskDraft, repeatType: event.target.value as Task["repeatType"], repeatDays: [] })}
                   >
@@ -1214,7 +1226,7 @@ function App() {
                   </label>
                   <label className="input flex items-center gap-3">
                     <span className="shrink-0 text-sm text-slate-500">周期结束/完成日期</span>
-                    <input className="w-full bg-transparent outline-none" type="date" value={taskDraft.endDate ?? ""} onChange={(event) => setTaskDraft({ ...taskDraft, endDate: event.target.value || undefined })} />
+                    <input className="w-full bg-transparent outline-none" type="date" disabled={editingOccurrence} value={taskDraft.endDate ?? ""} onChange={(event) => setTaskDraft({ ...taskDraft, endDate: event.target.value || undefined })} />
                   </label>
                 </div>
                 <div className="mt-3 rounded-2xl bg-slate-50 p-4">
@@ -1232,7 +1244,7 @@ function App() {
                     </div>
                   )}
                 </div>
-                {taskDraft.repeatType === "weekly" && (
+                {taskDraft.repeatType === "weekly" && !editingOccurrence && (
                   <div className="mt-3 flex flex-wrap gap-2">
                     {["一", "二", "三", "四", "五", "六", "日"].map((day, index) => {
                       const selected = taskDraft.repeatDays?.includes(index);
@@ -1270,9 +1282,12 @@ function App() {
               <section className="app-panel plan-board shadow-soft">
                 <div className="plan-date">
                   <label className="input flex items-center gap-3">
-                    <input aria-label="查看日期" className="min-w-0 bg-transparent outline-none" type="date" value={selectedTaskDate} onChange={(event) => setSelectedTaskDate(event.target.value || today())} />
+                    <input aria-label="查看日期" className="min-w-0 bg-transparent outline-none" type="date" value={selectedTaskDate} onChange={(event) => { setOnlyOverdue(false); setSelectedTaskDate(event.target.value || today()); }} />
                   </label>
-                  <button className="secondary-button" onClick={() => setSelectedTaskDate(today())}>今天</button>
+                  <button className="secondary-button" onClick={() => {setOnlyOverdue(false);setSelectedTaskDate(today());}}>今天</button>
+                  <button className={onlyOverdue?"primary-button":"secondary-button"} aria-pressed={onlyOverdue} onClick={()=>{
+                    resetTaskFilters();setOnlyOverdue(!onlyOverdue);
+                  }}>逾期未完成 {overdueTasks.length}</button>
                   <button className={hideCompletedTasks ? "primary-button" : "secondary-button"} aria-pressed={hideCompletedTasks} onClick={() => {
                     if (!hideCompletedTasks && taskStatusFilter === "completed") setTaskStatusFilter("全部状态");
                     setHideCompletedTasks(!hideCompletedTasks);
@@ -1282,13 +1297,13 @@ function App() {
                 </div>
                 <div className="week-strip">
                   {weekDays.map((day) => (
-                    <button aria-pressed={day.date === selectedTaskDate} aria-label={day.date} key={day.date} onClick={() => setSelectedTaskDate(day.date)}>
+                    <button aria-pressed={!onlyOverdue && day.date === selectedTaskDate} aria-label={day.date} key={day.date} onClick={() => {setOnlyOverdue(false);setSelectedTaskDate(day.date);}}>
                       {day.date === currentDate ? "今天" : day.label}<strong>{Number(day.date.slice(-2))}</strong>
                     </button>
                   ))}
                 </div>
                 <details className="plan-filters">
-                  <summary>筛选和排序 · 已完成 {selectedDateCompleted} / {filteredTasks.length} 项</summary>
+                  <summary>{onlyOverdue ? "全部日期 · 逾期未完成 " + filteredTasks.length + " 项" : "筛选和排序 · 当前已完成 " + selectedDateCompleted + " / " + filteredTasks.length + " 项"}</summary>
                 <div className="mt-3 grid gap-3 md:grid-cols-4">
                   <select className="input" value={taskSubjectFilter} onChange={(event) => setTaskSubjectFilter(event.target.value)}>
                     <option>全部学科</option>
@@ -1310,7 +1325,7 @@ function App() {
                     <option value="pending">未开始</option>
                     <option value="running">进行中</option>
                     <option value="paused">已暂停</option>
-                    <option value="completed">已完成</option>
+                    {!onlyOverdue && <option value="completed">已完成</option>}
                     <option value="expired">已过期</option>
                   </select>
                   <select className="input" value={taskSort} onChange={(event) => setTaskSort(event.target.value as TaskSort)}>
@@ -1325,8 +1340,10 @@ function App() {
                 </details>
               </section>
               <div className="grid gap-4">
-                <TotalHistory tasks={state.tasks} date={selectedTaskDate} study={study} onRemove={userRole === "parent" ? requestDeleteTask : undefined} />
-                {filteredTasks.map((task) => (
+                {!onlyOverdue && <TotalHistory tasks={state.tasks} date={selectedTaskDate} study={study} onRemove={userRole === "parent" ? requestDeleteTask : undefined} />}
+                {filteredTasks.map((task) => {
+                  const verified = verifiedById.get(task.id)!;
+                  return (
                   <article className={`task-card ${task.status === "completed" ? "task-done" : ""}`} key={task.id}>
                     <div>
                       <div className="flex flex-wrap gap-2">
@@ -1334,21 +1351,23 @@ function App() {
                           {task.category}
                         </span>
                         <span className={`pill ${getTaskStatusClass(task.status)}`}>
-                          {getTaskStatusLabel(task.status)}
+                          {overdue(task,currentDate) && task.status!=="running" ? "已逾期" : getTaskStatusLabel(task.status)}
                         </span>
                         <span className="pill status-pending">{task.assignmentType ?? "课外作业"}</span>
-                        {isRepeatRelatedTask(task, state.tasks) && <span className="pill status-running">重复 · {getRepeatCycleLabel(task, state.tasks)}</span>}
+                        {task.repeatType !== "none" && <span className="pill status-running">重复 · {getRepeatCycleLabel(task)}</span>}
                       </div>
                       <h3 className="mt-3 break-words text-xl font-black">{task.title}</h3>
                       {task.description && <p className="mt-1 whitespace-pre-wrap break-words text-slate-600">{task.description}</p>}
                       <p className="mt-2 text-slate-600">
-                        计划 {getTaskPlannedMinutesForDate(task, selectedTaskDate)} 分钟 · {task.totalSessionId && !task.actualMinutes ? "已记入总时间" : <>已学 {task.status === "running" ? <LiveClock task={task} /> : getTaskElapsedMinutes(task) + " 分钟"}{task.estimated && "（估算）"}</>}
+                        {onlyOverdue ? "原计划" : "计划"} {onlyOverdue ? task.plannedMinutes : dailyPlan(verified, selectedTaskDate)} 分钟 · {task.totalSessionId && !task.actualMinutes ? "已记入总时间" : <>{multiDay(task)?"累计已学":"已学"} {task.status === "running" ? <LiveClock task={verified} /> : getTaskElapsedMinutes(verified) + " 分钟"}{task.estimated && "（估算）"}</>}
+                        {verified!==task && " · 有计时待核对"}
                         {task.autoComplete && task.rewardPoints !== 0 && " · 按时 " + task.rewardPoints + " 分"}
                         {task.autoComplete && task.overduePoints !== 0 && " · 逾期 " + task.overduePoints + " 分"}
                         {task.autoComplete && task.penaltyPoints > 0 && " · 未完成扣 " + task.penaltyPoints + " 分"}
                       </p>
                       <p className="mt-1 text-sm font-bold text-slate-500">
                         开始日期 {task.startDate}
+                        {(multiDay(task) || onlyOverdue) && " · 截止 " + getTaskDueDate(task)}
                         {task.startTime ? ` · 开始 ${formatDateTime(task.startTime)}` : ""}
                         {task.status === "completed" && task.endTime ? ` · 完成 ${formatDateTime(task.endTime)}` : ""}
                       </p>
@@ -1383,8 +1402,8 @@ function App() {
                       </span>
                     </div>
                   </article>
-                ))}
-                {filteredTasks.length === 0 && <EmptyText text="这一天没有需要显示的作业。" />}
+                );})}
+                {filteredTasks.length === 0 && <EmptyText text={onlyOverdue?"没有符合条件的逾期作业。":"这一天没有需要显示的作业。"} />}
               </div>
             </div>
           )}
@@ -1498,7 +1517,8 @@ function App() {
           {activeTab === "stats" && (
             <div className="space-y-5">
               <Header title="学习统计" subtitle="用图表看见时间、完成率和科目分布。" />
-              <LearningReview tasks={state.tasks} exams={state.exams} badges={state.badges} ledger={state.ledger}
+              {userRole === "parent" && <TimerHistory tasks={state.tasks} today={currentDate} onFix={onFix}/>}
+              <LearningReview tasks={verifiedTasks} exams={state.exams} badges={state.badges} ledger={state.ledger}
                 today={currentDate} deletedTaskIds={deletedTaskIds} />
               <Panel title="统计范围">
                 <div className="stats-controls">
@@ -1532,7 +1552,7 @@ function App() {
                       <BarChart data={timeComparisonStats}>
                         <CartesianGrid strokeDasharray="3 3" />
                         <XAxis dataKey="label" />
-                        <YAxis />
+                        <YAxis allowDecimals={false} />
                         <Tooltip />
                         <Legend />
                         <Bar dataKey="planned" fill="#60a5fa" name="计划用时" radius={[10, 10, 0, 0]} />
@@ -1810,10 +1830,9 @@ function App() {
             <p className="mt-3 rounded-2xl bg-slate-50 p-4 text-center font-bold text-slate-600">
               {repeatTaskAction.task.category} · {repeatTaskAction.task.title}
               <br />
-              <span className="text-sm text-slate-500">重复周期：{getRepeatCycleLabel(repeatTaskAction.task, state.tasks)}</span>
+              <span className="text-sm text-slate-500">重复周期：{getRepeatCycleLabel(repeatTaskAction.task)} · {repeatTaskAction.task.startDate} 起</span>
             </p>
             <div className="mt-5 grid gap-3">
-              {!isRepeatTemplateTask(repeatTaskAction.task) && (
                 <button
                   className={repeatTaskAction.action === "edit" ? "secondary-button justify-center" : "danger-button justify-center"}
                   disabled={busyTaskId === repeatTaskAction.task.id}
@@ -1821,14 +1840,13 @@ function App() {
                 >
                   {repeatTaskAction.action === "edit" ? "只修改这一次" : "只删除这一次"}
                 </button>
-              )}
               <button
                 className={repeatTaskAction.action === "edit" ? "primary-button justify-center" : "danger-button justify-center"}
                 disabled={busyTaskId === repeatTaskAction.task.id}
                 onClick={() => (repeatTaskAction.action === "edit" ? editRepeatTask(repeatTaskAction.task, "series") : deleteTask(repeatTaskAction.task, "series"))}
               >
                 {busyTaskId === repeatTaskAction.task.id ? <Loader2 className="animate-spin" size={20} /> : repeatTaskAction.action === "edit" ? <Pencil size={20} /> : <Trash2 size={20} />}
-                {repeatTaskAction.action === "edit" ? "修改整个重复序列" : "删除整个重复序列"}
+                {repeatTaskAction.action === "edit" ? "修改这次及以后" : "删除这次及以后"}
               </button>
               <button className="secondary-button justify-center" disabled={busyTaskId === repeatTaskAction.task.id} onClick={() => setRepeatTaskAction(null)}>
                 取消
@@ -2143,158 +2161,13 @@ function filterLedger(ledger: PointLedger[], range: LedgerRange, customFrom: str
   });
 }
 
-function getTaskPlannedMinutesForDate(task: Task, date: string) {
-  const plannedMinutes = task.plannedMinutes ?? 0;
-  if (!isMultiDaySingleTask(task)) return task.startDate === date ? plannedMinutes : 0;
-  if (task.dailyPlans?.[date] !== undefined) return task.dailyPlans[date];
-  if (getTaskEffectivePlanDate(task) !== date) return 0;
-  if (task.status === "completed") return plannedMinutes;
-  return Math.max(0, plannedMinutes - (task.actualMinutes ?? 0));
-}
-
-function getTaskTodoCountForDate(task: Task, date: string) {
-  if (!isMultiDaySingleTask(task)) return task.startDate === date ? 1 : 0;
-  return getTaskEffectivePlanDate(task) === date ? 1 : 0;
-}
-
-function getTaskEffectivePlanDate(task: Task) {
-  if (!isMultiDaySingleTask(task)) return task.startDate;
-  const completedDate = getTaskCompletedDate(task);
-  if (completedDate) return completedDate;
-  const dueDate = task.endDate ?? task.startDate;
-  const todayDate = today();
-  if (todayDate < task.startDate) return task.startDate;
-  if (todayDate > dueDate) return dueDate;
-  return todayDate;
-}
-
-function isMultiDaySingleTask(task: Task) {
-  return task.repeatType === "none" && Boolean(task.endDate && task.endDate > task.startDate);
-}
-
-function taskOverlapsDate(task: Task, date: string, deletedTaskIds: Set<string> = new Set()) {
-  if (isRepeatOccurrenceDeletedOnDate(task, date, deletedTaskIds)) return false;
-  if (task.repeatType !== "none") return task.startDate === date;
-  const endDate = getTaskVisibleEndDate(task);
-  return task.startDate <= date && date <= endDate;
-}
-
-function isTaskCompletedOnDate(task: Task, date: string) {
-  return task.status === "completed" && getTaskCompletedDate(task) === date;
-}
-
-function getTaskCompletedDate(task: Task) {
-  if (task.status !== "completed") return undefined;
-  return task.endTime ? getLocalDateFromIso(task.endTime) : task.startDate;
-}
-
-function getTaskVisibleEndDate(task: Task) {
-  const scheduledEndDate = task.endDate || task.startDate;
-  const completedDate = getTaskCompletedDate(task);
-  if (completedDate && completedDate < scheduledEndDate) return completedDate;
-  return scheduledEndDate;
-}
-
 function getLocalDateFromIso(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value.slice(0, 10);
   return toLocalDateInputValue(date);
 }
 
-function getRepeatOccurrenceDates(task: Task, todayDate: string) {
-  if (task.repeatType === "none") return [];
-  const endDate = task.endDate && task.endDate < todayDate ? task.endDate : todayDate;
-  if (endDate <= task.startDate) return [];
-  const dates: string[] = [];
-  for (let date = addLocalDays(task.startDate, 1); date <= endDate; date = addLocalDays(date, 1)) {
-    if (isRepeatDate(task, date)) {
-      dates.push(date);
-    }
-  }
-  return dates;
-}
-
-function buildRepeatSeriesTasks(task: Task) {
-  if (task.repeatType === "none") return [task];
-  const dates = [...(isRepeatDate(task, task.startDate) ? [task.startDate] : []), ...getRepeatOccurrenceDates(task, getRepeatSeriesEndDate(task))];
-  return (dates.length > 0 ? dates : [task.startDate]).map((date, index) => ({
-    ...task,
-    id: index === 0 ? task.id : getRepeatInstanceId(task, date),
-    startDate: date,
-    status: "pending" as const,
-    actualMinutes: 0,
-    startTime: undefined,
-    endTime: undefined,
-    createdAt: index === 0 ? task.createdAt : nowIso(),
-  }));
-}
-
-function getRepeatSeriesEndDate(task: Task) {
-  return task.endDate ?? addLocalDays(task.startDate, defaultRepeatHorizonDays);
-}
-
-function isRepeatDate(task: Task, date: string) {
-  if (task.repeatType === "daily") return true;
-  if (task.repeatType !== "weekly") return false;
-  if (!task.repeatDays || task.repeatDays.length === 0) return date === task.startDate;
-  const mondayFirstWeekday = (parseLocalDate(date).getDay() + 6) % 7;
-  return task.repeatDays.includes(mondayFirstWeekday);
-}
-
-function getRepeatInstanceId(task: Task, date: string) {
-  return `repeat:${task.id}:${date}`;
-}
-
-function getRepeatSeriesId(task: Task) {
-  if (!task.id.startsWith("repeat:")) return undefined;
-  const [, templateId] = task.id.split(":");
-  return templateId || undefined;
-}
-
-function getRepeatRootId(task: Task) {
-  return getRepeatSeriesId(task) ?? (task.repeatType !== "none" ? task.id : undefined);
-}
-
-function getRepeatTemplateForTask(task: Task, tasks: Task[]) {
-  const rootId = getRepeatRootId(task);
-  return rootId ? tasks.find((item) => item.id === rootId) : undefined;
-}
-
-function isRepeatGeneratedInstanceTask(task: Task) {
-  return task.id.startsWith("repeat:");
-}
-
-function isRepeatTemplateTask(task: Task) {
-  return false;
-}
-
-function isRepeatInstanceTask(task: Task) {
-  return task.id.startsWith("repeat:");
-}
-
-function isRepeatRelatedTask(task: Task, tasks: Task[]) {
-  const rootId = getRepeatRootId(task);
-  if (!rootId) return false;
-  return task.repeatType !== "none" || tasks.some((item) => item.id !== task.id && (item.id === rootId || item.id.startsWith(`repeat:${rootId}:`)));
-}
-
-function getRepeatSeriesTasks(task: Task, tasks: Task[], fromDate = task.startDate) {
-  const rootId = getRepeatRootId(task);
-  if (!rootId) return [task];
-  return tasks.filter((item) => (item.id === rootId || item.id.startsWith(`repeat:${rootId}:`)) && item.startDate >= fromDate);
-}
-
-function getRepeatDeletionIdForTask(task: Task) {
-  return getRepeatRootId(task) ? task.id : undefined;
-}
-
-function isRepeatOccurrenceDeletedOnDate(task: Task, date: string, deletedTaskIds: Set<string>) {
-  if (deletedTaskIds.size === 0) return false;
-  return task.startDate === date && deletedTaskIds.has(task.id);
-}
-
-function getRepeatCycleLabel(task: Task, tasks: Task[]) {
-  const template = getRepeatTemplateForTask(task, tasks) ?? task;
+function getRepeatCycleLabel(template: Task) {
   if (template.repeatType === "daily") return "每天";
   if (template.repeatType === "weekly") return `每周${getRepeatWeekdaysLabel(template.repeatDays)}`;
   return "重复";
@@ -2332,7 +2205,7 @@ function buildStudyTimeline(tasks: Task[], dates: string[], deletedTaskIds: Set<
       const start = new Date(range.start);
       const end = new Date(range.end);
       for (const date of dates) {
-        if (date < toLocalDateInputValue(start) || date > toLocalDateInputValue(end) || isRepeatOccurrenceDeletedOnDate(task, date, deletedTaskIds)) continue;
+        if (date < toLocalDateInputValue(start) || date > toLocalDateInputValue(end) || deletedTaskIds.has(task.id)) continue;
         const dayStart = parseLocalDate(date);
         const dayEnd = new Date(dayStart);
         dayEnd.setDate(dayEnd.getDate() + 1);

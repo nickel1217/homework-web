@@ -1,6 +1,6 @@
 import type { Task } from "./types";
 
-type StudyData = Pick<Task, "description" | "estimated" | "totalSessionId" | "segments">;
+type StudyData = Pick<Task, "description" | "estimated" | "totalSessionId" | "segments" | "remindAt">;
 
 export function isTotalSession(task: Task): boolean {
   return task.id?.startsWith("session:") ?? false;
@@ -24,7 +24,8 @@ export function isStudyTimestamp(value: unknown): value is string {
 export function validSegments(value: unknown): value is NonNullable<Task["segments"]> {
   return Array.isArray(value) && value.every((segment) =>
     segment && typeof segment === "object" && !Array.isArray(segment)
-    && Object.keys(segment).every((key) => key === "start" || key === "end" || key === "estimated")
+    && Object.keys(segment).every((key) => key === "start" || key === "end" || key === "estimated" || key === "review")
+    && (segment.review === undefined || segment.review === "pending" || segment.review === "confirmed")
     && isStudyTimestamp(segment.start) && isStudyTimestamp(segment.end)
     && Date.parse(segment.start) < Date.parse(segment.end)
     && (segment.estimated === undefined || typeof segment.estimated === "boolean"),
@@ -34,9 +35,9 @@ export function validSegments(value: unknown): value is NonNullable<Task["segmen
 // Preserve plain legacy text. Only this versioned envelope stores study fields in the existing column.
 const marker = "@homework/study:v1:";
 
-export function encodeStudyData({ description, estimated, totalSessionId, segments }: StudyData): string | undefined {
-  if (estimated === undefined && totalSessionId === undefined && segments === undefined) return description;
-  return marker + JSON.stringify({ description, estimated, totalSessionId, segments });
+export function encodeStudyData({ description, estimated, totalSessionId, segments, remindAt }: StudyData): string | undefined {
+  if (estimated === undefined && totalSessionId === undefined && segments === undefined && remindAt === undefined) return description;
+  return marker + JSON.stringify({ description, estimated, totalSessionId, segments, remindAt });
 }
 
 export function decodeStudyData(raw?: string | null): StudyData {
@@ -50,6 +51,7 @@ export function decodeStudyData(raw?: string | null): StudyData {
     if (estimated !== undefined && typeof estimated !== "boolean") return plain;
     if (totalSessionId !== undefined && !isSessionId(totalSessionId)) return plain;
     if (segments !== undefined && !validSegments(segments)) return plain;
+    if (data.remindAt !== undefined && !isStudyTimestamp(data.remindAt)) return plain;
     // Only accept our own canonical encoding. Unknown fields must not overwrite the rest of a task.
     if (encodeStudyData(data) !== raw) return plain;
     return data;

@@ -52,7 +52,7 @@ export function applyPending(snapshot:BackupData, items:Operation[]):BackupData 
 function sameTask(a:Task,b:Task) {
   const fields = (t:Task)=>[t.id,t.status,t.startTime||null,t.endTime,t.startDate,t.endDate,t.actualMinutes,
     t.repeatType,t.repeatDays,t.assignmentType ?? "课外作业",t.autoComplete,t.rewardPoints,t.penaltyPoints,t.overduePoints,t.title,t.category,
-    t.description,t.segments,t.estimated,t.totalSessionId,t.plannedMinutes];
+    t.description,t.segments,t.estimated,t.totalSessionId,t.plannedMinutes,t.remindAt];
   return JSON.stringify(fields(a))===JSON.stringify(fields(b));
 }
 

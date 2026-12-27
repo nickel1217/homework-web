@@ -4,6 +4,7 @@ import {
   ClipboardCheck, Clock3, Gift, Plus, Star,
 } from "lucide-react";
 import { localClock, studyMinutesOn } from "./studyLogic";
+import { openingPlan } from "./taskSchedule";
 import type { Subject, Task } from "./types";
 import "./parentOverview.css";
 
@@ -36,7 +37,7 @@ function taskNote(task: Task, date: string) {
   if (today > 0) parts.push("今天已学 " + today + " 分钟");
   else if (task.totalSessionId) parts.push("已计入总时间");
   const multiDay = task.repeatType === "none" && task.endDate && task.endDate > task.startDate;
-  const daily = multiDay ? task.dailyPlans?.[date] : undefined;
+  const daily = multiDay ? openingPlan(task,date) : undefined;
   const plan = daily ?? task.plannedMinutes;
   if (plan && task.status !== "completed") {
     parts.push((multiDay && daily == null ? "总计划 " : "计划 ") + plan + " 分钟");

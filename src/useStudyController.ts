@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { queueNew, queuePatch, type Changes } from "./offline";
-import { smartReminderMinutes } from "./timerCare";
+import { creditedTasks, guardRun, reminderStamp, smartReminderMinutes } from "./timerCare";
 import { isTotalSession } from "./studyData";
 import { closeRun, intervalError, localDay, makeSession, reminderDue, runningStart } from "./studyLogic";
 import { completionPoints, elapsedSeconds, getTaskDueDate } from "./taskLogic";
@@ -34,7 +34,7 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
   const [sheetOpen, setSheetOpen] = useState(false);
   const snooze = useRef({ key: "", until: 0 });
   const locked = useRef(false);
-  const focus = tasks.find(t => t.id === focusId && t.status !== "completed" && t.status !== "expired");
+  const focus = tasks.find(t => t.id === focusId && t.status !== "completed");
   const running = tasks.find(t => t.status === "running");
   const total = tasks.find(t => isTotalSession(t) && t.startDate === localDay(Date.now()) && (t.status === "paused" || t.status === "running"));
 
@@ -49,6 +49,11 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
     setSheetOpen(false);
   }
 
+  function stillStudying() {
+    if (!running || guardRun(running,Date.now())) return;
+    return perform(running.id,()=>patch(running,{remindAt:new Date(Date.now()+10*60000).toISOString()}));
+  }
+
   useEffect(() => {
     if (!enabled || !running) {
       setReminder(false);
@@ -58,8 +63,17 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
     const check = () => {
       const key = running.id + running.startTime;
       const now = Date.now();
-      if (document.hidden || locked.current || sheetOpen || reminder) return;
-      if (reminderDue(running, elapsedSeconds(running, now), snooze.current.key === key ? snooze.current.until : 0, now, threshold)) {
+      if (document.hidden || locked.current || busy) return;
+      const stopped = guardRun(running,now);
+      if (stopped) {
+        close();
+        if (navigator.onLine) void load();
+        else void perform(running.id,()=>patch(running,stopped));
+        return;
+      }
+      if (sheetOpen || reminder || now < (snooze.current.key===key ? snooze.current.until : 0)) return;
+      if (running.remindAt ? now>=Date.parse(running.remindAt) :
+        reminderDue(running, elapsedSeconds(running, now), snooze.current.key === key ? snooze.current.until : 0, now, threshold)) {
         setFocusId(running.id);
         setReminder(true);
       }
@@ -71,7 +85,7 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
       clearInterval(timer);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [running, tasks, sheetOpen, reminder, enabled]);
+  }, [running, tasks, sheetOpen, reminder, enabled, busy]);
 
   async function perform(id: string, run: () => void) {
     if (locked.current || busy) return false;
@@ -123,10 +137,11 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
       const error = intervalError(tasks, startAt, now, now);
       if (error) { notify(error); return; }
     }
-    const item = target ?? makeSession(now, remainingMinutes(pending, tasks, now));
+    const item = target ?? makeSession(now, remainingMinutes(creditedTasks(pending), creditedTasks(tasks), now));
     return perform(item.id, () => {
-      if (running) patch(running, closeRun(running, now, false));
-      const next = { status: "running" as const, startTime: new Date(startAt).toISOString(), estimated: ago !== undefined };
+      if (running) patch(running, guardRun(running,now) ?? closeRun(running, now, false));
+      const next = { status: "running" as const, startTime: new Date(startAt).toISOString(), estimated: ago !== undefined,
+        remindAt: reminderStamp(item,tasks,now) };
       if (target) patch(target, next);
       else queueNew(familyCode,[{ ...item, ...next }]);
       setFocusId(item.id);
@@ -137,7 +152,7 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
   function pause(task: Task, end = Date.now(), estimated = false) {
     if (task.status !== "running") return;
     return perform(task.id, () => {
-      patch(task, closeRun(task, end, false, runningStart(task), estimated));
+      patch(task, guardRun(task,end) ?? closeRun(task, end, false, runningStart(task), estimated));
     });
   }
 
@@ -145,10 +160,17 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
     if (task.status === "completed" || isTotalSession(task)) return;
     return perform(task.id, () => {
       const now = Date.now();
+      const stopped = guardRun(task,now);
+      if (stopped) {
+        patch(task,stopped);
+        close();
+        notify("已自动暂停，请核对时间后再完成。");
+        return;
+      }
       const points = finishOne(task, closeRun(task, now, true), localDay(now));
       close();
       if (next && next.id !== task.id && (!running || running.id === task.id)) {
-        patch(next, { status: "running", startTime: new Date(now).toISOString(), estimated: false });
+        patch(next, { status: "running", startTime: new Date(now).toISOString(), estimated: false, remindAt:reminderStamp(next,tasks,now) });
         setFocusId(next.id);
       }
       notify("完成了「" + task.title + "」" + (points ? "，积分 " + (points > 0 ? "+" : "") + points : ""));
@@ -190,7 +212,7 @@ export function useStudyController({ familyCode, tasks, pending, busy, setBusy, 
     });
   }
 
-  return { focus, running, total, start, pause, complete, record, close, dismiss, reminder, open: setFocusId,
+  return { focus, running, total, start, pause, complete, record, close, dismiss, stillStudying, reminder, open: setFocusId,
     sheetOpen, setSheetOpen, busy: !!busy };
 }
 

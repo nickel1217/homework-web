@@ -209,7 +209,7 @@ export async function deleteCloudTaskDailyPlans(familyCode: string, taskId: stri
 }
 
 function editsStudyData(changes: TaskPatch) {
-  return "description" in changes || "estimated" in changes || "segments" in changes || "totalSessionId" in changes;
+  return "description" in changes || "estimated" in changes || "segments" in changes || "totalSessionId" in changes || "remindAt" in changes;
 }
 
 export async function updateCloudTask(familyCode: string, id: string, changes: TaskPatch) {
@@ -244,6 +244,19 @@ export async function updateCloudTaskIfUnchanged(familyCode: string, task: Task,
   const description = encodeStudyData(task);
   query = description === undefined ? query.is("description", null) : query.eq("description", description);
   const { data, error } = await query.select("id");
+  if (error) throw error;
+  return data.length === 1;
+}
+
+// Never prune an occurrence that another device has started or rescheduled.
+export async function removeUnusedOccurrence(familyCode: string, task: Task) {
+  const description = encodeStudyData(task);
+  let query = supabase.from("family_tasks").delete().eq("family_code", familyCode)
+    .eq("id",task.id).eq("status","pending").eq("start_date",task.startDate)
+    .eq("repeat_type",task.repeatType).eq("title",task.title).or("actual_minutes.is.null,actual_minutes.eq.0");
+  query = task.endDate ? query.eq("end_date",task.endDate) : query.is("end_date",null);
+  query = description === undefined ? query.is("description",null) : query.eq("description",description);
+  const {data,error} = await query.select("id");
   if (error) throw error;
   return data.length === 1;
 }

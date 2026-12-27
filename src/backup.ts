@@ -27,7 +27,7 @@ const rules: Rules = {
     id: required, category: required, title: required, description: optional(text),
     estimated: optional(bool), totalSessionId: optional((id) => text(id) && isSessionId(id)), segments: optional(validSegments),
     assignmentType: optional(choice("课堂作业", "课外作业")),
-    plannedMinutes: optional(count), actualMinutes: optional(count),
+    plannedMinutes: optional(count), actualMinutes: optional(count), remindAt: optional(timestamp),
     dailyPlans: optional((plans) => object(plans) && Object.entries(plans).every(([day, minutes]) => date(day) && count(minutes))),
     // Older versions stored an empty string when pausing the timer.
     startTime: optional((v) => v === "" || timestamp(v)), endTime: optional(timestamp),

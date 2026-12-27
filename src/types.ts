@@ -10,7 +10,8 @@ export type Task = {
   description?: string;
   estimated?: boolean;
   totalSessionId?: string;
-  segments?: Array<{ start: string; end: string; estimated?: boolean }>;
+  segments?: Array<{ start: string; end: string; estimated?: boolean; review?: "pending" | "confirmed" }>;
+  remindAt?: string;
   plannedMinutes?: number;
   actualMinutes?: number;
   dailyPlans?: Record<string, number>;

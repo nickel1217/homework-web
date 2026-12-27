@@ -26,7 +26,7 @@ export function monthStart(date: string, delta = 0) {
 export const mondayOffset = (date: string) => (new Date(date + "T12:00:00").getDay() + 6) % 7;
 export const weekStart = (date: string) => shiftDay(date, -mondayOffset(date));
 
-type ReviewSpan = { from: number; to: number; label: string; estimated: boolean };
+type ReviewSpan = { from: number; to: number; label: string; estimated: boolean; confirmed: boolean };
 export type ReviewDay = {
   date: string;
   work: { task: Task; done: boolean }[];
@@ -88,8 +88,8 @@ export function reviewDays(data: ReviewData, start: string, end: string) {
         const stop = Math.min(to, midnightAfter(cursor));
         touched.add(date);
         day.timeline.push({ from: cursor, to: stop, label: total ? "总计时" : task.category + " · " + task.title,
-          estimated: !!range.estimated });
-        if (to - from > 180 * 60000) day.suspicious = true;
+          estimated: !!range.estimated, confirmed:range.review==="confirmed" });
+        if (range.review!=="confirmed" && to - from > 180 * 60000) day.suspicious = true;
         cursor = stop;
       }
     }
@@ -116,7 +116,8 @@ export function reviewDays(data: ReviewData, start: string, end: string) {
     day.status = day.completed > 0 && day.completed === day.work.length ? "complete"
       : day.completed || (hasTime && day.bySubject.size > 0) ? "partial" : hasTime ? "timed" : "empty";
     day.timeline.sort((a, b) => a.from - b.from);
-    day.suspicious ||= day.minutes > 360 || day.timeline.some((s, i, list) => i > 0 && s.from < list[i - 1].to);
+    day.suspicious ||= (day.minutes > 360 && (!day.timeline.length || day.timeline.some(s=>!s.confirmed)))
+      || day.timeline.some((s, i, list) => i > 0 && s.from < list[i - 1].to);
   }
   return days;
 }

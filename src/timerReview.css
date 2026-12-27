@@ -25,6 +25,24 @@
 .timer-review dialog p[role=alert] { color: #ad2841; }
 .timer-review dialog footer { margin-top: 1rem; }
 .timer-review dialog footer button { flex: 1; }
+.timer-history { padding: 1rem 1.25rem; }
+.timer-history summary, .timer-history-controls, .overdue-link, .timer-review-actions > button {
+  display: flex; align-items: center; gap: .55rem; font-weight: 800;
+}
+.timer-history summary { cursor: pointer; min-height: 44px; font-size: 1.1rem; }
+.timer-history summary span, .overdue-link span { margin-left: auto; font-size: .9rem; }
+.timer-history summary::after { content: "+"; }
+.timer-history[open] summary::after { content: "−"; }
+.timer-history-controls { flex-wrap: wrap; margin-top: .6rem; }
+.timer-history-controls input { width: 11rem; max-width: 100%; }
+.timer-history .timer-review { margin-top: .75rem; }
+.timer-history .timer-review[data-pending="false"] {
+  background: var(--theme-bg); border-color: transparent; color: var(--theme-ink);
+}
+.overdue-link {
+  grid-column: 1/-1; width: 100%; min-height: 52px; padding: .7rem 1rem;
+  border-radius: 16px; background: #fff1e7; color: #9d3a17;
+}
 @media (max-width: 580px) {
   .timer-review { flex-wrap: wrap; padding: .7rem .9rem; gap: .5rem; }
   .timer-review-actions { width: 100%; justify-content: flex-end; }

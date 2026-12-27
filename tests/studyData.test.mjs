@@ -128,3 +128,20 @@ test("older edit callers retain hidden data; null descriptions use an IS NULL pr
   await updateCloudTask("demo", task.id, { description: "更新备注" });
   assert.deepEqual(decodeStudyData(rows.get(task.id).description), { description: "更新备注", segments: [segment] });
 });
+
+test("timer protection, pending intervals and historical corrections round-trip through cloud and backup",async t=>{
+  mockCloud(t);
+  const timer={...homework,status:"running",startTime:start,remindAt:end};
+  await addCloudTasks("demo",[timer]);
+  const loaded=(await fetchCloudData("demo")).tasks[0];
+  assert.equal(loaded.remindAt,end);
+  const change={status:"paused",startTime:null,segments:[{...segment,review:"pending"}]};
+  assert.ok(await updateCloudTaskIfUnchanged("demo",loaded,change));
+  const paused=(await fetchCloudData("demo")).tasks[0];
+  assert.equal(paused.segments[0].review,"pending");
+  assert.ok(await updateCloudTaskIfUnchanged("demo",paused,{segments:[{...segment,review:"confirmed"}]}));
+  const fixed=(await fetchCloudData("demo")).tasks[0];
+  assert.equal(parseBackup(JSON.stringify({...backup,tasks:[fixed]})).tasks[0].segments[0].review,"confirmed");
+  assert.throws(()=>validateBackup({...backup,tasks:[{...timer,segments:[{...segment,review:"fake"}]}]}));
+  assert.equal(await updateCloudTaskIfUnchanged("demo",paused,change),false);
+});

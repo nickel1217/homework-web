@@ -86,6 +86,11 @@
 .plan-heading h2, .focus-card h2 { font-weight: 900; font-size: 1.65rem; }
 .plan-heading > div, .plan-date { gap: .6rem; }
 .plan-date button:last-child { margin-left: auto; }
+.plan-date { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .plan-board .plan-date { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .plan-board .plan-date button { margin: 0; justify-content: center; }
+}
 .week-strip { display: grid; grid-template-columns: repeat(7,1fr); gap: .6rem; margin: .9rem 0 .5rem; }
 .week-strip button { padding: .45rem 0; border-radius: 15px; color: #526178; font-size: .84rem; font-weight: 700; }
 .week-strip button:hover { background: var(--theme-soft); }

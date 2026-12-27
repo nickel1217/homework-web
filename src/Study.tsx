@@ -4,8 +4,10 @@ import { Notebook, NotebookViewer, type NotebookBook } from "./Notebook";
 import { PlanetScene } from "./PlanetScene";
 import { remainingMinutes, finishLabel } from "./estimate";
 import { completionPoints, elapsedSeconds, formatClock, savedTime } from "./taskLogic";
-import { intervalError, localClock, localDay, runningStart, studyMinutesOn, suggestSplit } from "./studyLogic";
+import { intervalError, localClock, localDay, midnightAfter, runningStart, studyMinutesOn, suggestSplit } from "./studyLogic";
 import { isTotalSession } from "./studyData";
+import { creditedTasks } from "./timerCare";
+import { openingPlan } from "./taskSchedule";
 import type { Subject, Task } from "./types";
 import type { StudyController } from "./useStudyController";
 import "./study.css";
@@ -34,7 +36,7 @@ export function ChildHome({ book, study, goal, pending, tasks, history, name, su
   const first = active ?? (combined ? study.total : pending[0]);
   const done = tasks.length - pending.length;
   const allDone = done > 0 && !pending.length && !first && !combined;
-  const minutes = Math.max(0, remainingMinutes(pending, history, now) - (combined && study.total ? Math.floor(elapsedSeconds(study.total, now) / 60) : 0));
+  const minutes = Math.max(0, remainingMinutes(creditedTasks(pending), history, now) - (combined && study.total ? Math.floor(elapsedSeconds(creditedTasks([study.total])[0], now) / 60) : 0));
   const studied = history.reduce((sum,t) => sum + studyMinutesOn(t, localDay(now), now), 0);
   const start = () => {
     if (active) study.open(active.id);
@@ -93,7 +95,7 @@ export function ChildHome({ book, study, goal, pending, tasks, history, name, su
         {[...pending, ...tasks.filter(t => t.status === "completed")].map(t => (
           <div key={t.id} className="today-line">
             <span className="today-subject" style={{ "--subject": subjects.find(s => s.name === t.category)?.color ?? "var(--theme-primary)" } as React.CSSProperties}>{t.category}</span>
-            <div><h3>{t.title}</h3><p>{t.status === "completed" ? "已完成" : t.status === "running" ? "进行中" : "预计 " + (t.plannedMinutes ?? 25) + " 分钟"}</p></div>
+            <div><h3>{t.title}</h3><p>{t.status === "completed" ? "已完成" : t.status === "running" ? "进行中" : "计划 " + openingPlan(creditedTasks([t])[0],localDay(now)) + " 分钟"}</p></div>
             {t.status === "completed" ? <CircleCheck className="text-green-600" /> : !combined &&
               <button className="secondary-button" disabled={study.busy} onClick={() => void study.start(t)}>
                 {t.status === "running" ? "查看" : t.status === "paused" ? "继续" : "先做这个"}
@@ -107,10 +109,12 @@ export function ChildHome({ book, study, goal, pending, tasks, history, name, su
 
 function StudyClock({task, large = false}: {task:Task; large?:boolean}) {
   const now = useClock(1000);
-  const seconds = elapsedSeconds(task, now);
+  const [verified] = creditedTasks([task]);
+  const seconds = elapsedSeconds(verified, now);
   const left = Math.max(0, Math.ceil((task.plannedMinutes ?? 0) - seconds / 60));
   return <div className={large ? "study-clock" : "inline-clock"}>
     <span role="timer">{formatClock(seconds)}</span>
+    {large && verified!==task && <p>待核对时长未计入</p>}
     {large && <p>{task.status === "paused" ? "休息中 · 已暂停计时" : task.plannedMinutes ?
       left ? "预计还需 " + left + " 分钟" : "已到预计时间，慢慢来" : "只记学习总时间"}</p>}
   </div>;
@@ -129,7 +133,7 @@ export function TotalHistory({tasks,date,study,onRemove}: {
       return <div className="today-line" key={t.id}>
         <Timer size={23} />
         <div>
-          <h3>总计时 · {studyMinutesOn(t,date)} 分钟{t.estimated && "（估算）"}</h3>
+          <h3>总计时 · {studyMinutesOn(creditedTasks([t])[0],date)} 分钟{t.estimated && "（估算）"}</h3>
           <p>{from && localClock(Date.parse(from))} – {t.status === "running" ? "进行中" : to && localClock(Date.parse(to))}
             {related.length > 0 && " · " + related.map(item=>item.title).join("、")}</p>
         </div>
@@ -181,7 +185,8 @@ function StudyPanel({book,study,pending,history}:Base) {
           {task.description && <div className="mt-2 whitespace-pre-wrap text-slate-600">{task.description}</div>}
           {reminder && <div className="gentle-check" role="alert">
             <strong>{total ? "今天写得怎么样了？" : "这项作业已经写完了吗？"}</strong>
-            <div><button onClick={study.dismiss}>还在写</button><button onClick={record}>早就写完了</button></div>
+            {task.remindAt && <p>未回应将在 {localClock(Math.min(midnightAfter(runningStart(task)),Date.parse(task.remindAt)+600000))} 自动暂停</p>}
+            <div><button disabled={busy} onClick={study.stillStudying}>还在写</button><button onClick={record}>早就写完了</button></div>
           </div>}
           {total && book.ready && <NotebookViewer book={book}/>}
           <StudyClock large task={task}/>
@@ -228,7 +233,7 @@ function RecordSheet({study,pending,history,back,editTime}: Base & {back:()=>voi
   const duration = Math.max(0,Math.floor((end - start) / 60000));
   const allocation = custom ?? suggestSplit(selected, duration);
   const split = !combined && selected.length > 1;
-  const minutes = Math.floor(((current ? savedTime(current).milliseconds : 0) + (paused ? 0 : Math.max(0, end-start))) / 60000);
+  const minutes = Math.floor(((current ? savedTime(creditedTasks([current])[0]).milliseconds : 0) + (paused ? 0 : Math.max(0, end-start))) / 60000);
   const missing = !combined && selected.length === 0;
   const error = paused ? "" : intervalError(history,start,end,Date.now(),current?.id);
   const changed = !live || from!==start || end!==opened;
