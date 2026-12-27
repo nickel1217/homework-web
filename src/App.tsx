@@ -1,13 +1,10 @@
 import {
   Award,
   Camera,
-  ChevronRight,
-  Play,
   RefreshCw,
   X,
   BarChart3,
   BookOpen,
-  CalendarCheck,
   CheckCircle2,
   Clock,
   CloudSun,
@@ -25,7 +22,6 @@ import {
   Save,
   Settings,
   Sparkles,
-  Star,
   Sun,
   Target,
   Timer,
@@ -56,7 +52,8 @@ import { LearningReview } from "./LearningReview";
 import { useNotebook } from "./Notebook";
 import { applyPending, cachedFamily, discardPending, flushPending, pendingWrites, queueNew, queuePatch, remember, safeSnapshot } from "./offline";
 import { ScoreTrend } from "./ScoreTrend";
-import { PlanetScene } from "./PlanetScene";
+import { ParentOverview } from "./ParentOverview";
+import { BuddyUsage } from "./BuddyUsage";
 import { Welcome } from "./Welcome";
 import { parseBackup } from "./backup";
 import { elapsedSeconds, formatClock, getTaskDueDate, getTaskElapsedMinutes, toEditableTaskPatch } from "./taskLogic";
@@ -66,7 +63,7 @@ import { OcrSettings } from "./OcrSettings";
 import { BuddyChat } from "./BuddyChat";
 import { BuddySettings } from "./BuddySettings";
 import { buddyKey, buddySubjects, loadBuddy } from "./buddy";
-import { wishProgress } from "./redemptions";
+import { wishProgress, redemptionGroups } from "./redemptions";
 import { HomeworkImport } from "./HomeworkImport";
 import { ChildHome, StudyDialog, TotalHistory } from "./Study";
 import { useStudyController } from "./useStudyController";
@@ -176,7 +173,9 @@ function App() {
   const [familyCodeDraft, setFamilyCodeDraft] = useState(() => localStorage.getItem(familyCodeKey) ?? DEFAULT_FAMILY_CODE);
   const [userRole, setUserRole] = useState<"student" | "parent" | null>(() => (localStorage.getItem(userRoleKey) as "student" | "parent" | null) ?? null);
   const [taskForm, setTaskForm] = useState<"manual" | null>(null);
-  const [importDate, setImportDate] = useState<string | null>(null);
+  const [importPlan,setImportPlan] = useState<{date:string;drafts?:OcrDraftTask[]} | null>(null);
+  const importDate=importPlan?.date;
+  const setImportDate=(date:string|null)=>setImportPlan(date ? {date} : null);
   const [taskFormError, setTaskFormError] = useState("");
   const [savingTask, setSavingTask] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>("dashboard");
@@ -500,7 +499,7 @@ function App() {
   const visibleTabs = tabs.filter((tab) => userRole === "parent" || !["subjects", "settings"].includes(tab.id));
   const completedToday = todayTasks.filter((task) => isTaskCompletedOnDate(task, today()));
   const studyMinutesToday = state.tasks.reduce((sum, task) => sum + studyMinutesOn(task, currentDate), 0);
-  const completionRate = todayTasks.length === 0 ? 0 : Math.round((completedToday.length / todayTasks.length) * 100);
+
   const filteredTasks = sortTasks(
     state.tasks.filter(
       (task) =>
@@ -1063,7 +1062,8 @@ function App() {
       <div className="buddy-stack">
         <Companion profile={state.settings.companion} today={currentDate} disabled={syncFailed} onSave={onCompanion}/>
         {buddy && state.settings.companion && <BuddyChat key={JSON.stringify([buddy.daily,buddy.minutes,buddy.tutor,buddy.fun])}
-          profile={state.settings.companion} config={buddy} context={{
+          profile={state.settings.companion} config={buddy}
+          onReview={drafts=>{setImportPlan({date:today(),drafts});window.scrollTo(0,0);}} context={{
             minutes:studyMinutesToday, done:completedToday.length, pending:outstanding.length,
             focus:!!study.running, days:state.settings.companion.days.length, points:state.points,
             wishGap:wishProgress(state.rewards,state.points,state.settings.wishId)?.gap,
@@ -1081,7 +1081,11 @@ function App() {
     setActiveTab("badges");
     window.scrollTo(0, 0);
   };
-  const heroDate = parseLocalDate(currentDate);
+  const openAISettings=()=>{
+    setActiveTab("settings");
+    requestAnimationFrame(()=>document.getElementById("buddy-settings")?.scrollIntoView({block:"start"}));
+  };
+  const aiUsage={config:buddy,code:ocrConfig.accessCode};
 
   return (
     <main className="app-shell min-h-screen text-slate-900" data-theme={theme}>
@@ -1127,7 +1131,7 @@ function App() {
             </div>
           )}
           {importDate ? (
-            <HomeworkImport date={importDate} subjects={subjects} history={state.tasks.filter(t => !isTotalSession(t))}
+            <HomeworkImport date={importDate} initialDrafts={importPlan?.drafts} subjects={subjects} history={state.tasks.filter(t => !isTotalSession(t))}
               config={ocrConfig} onSave={saveImports} onClose={() => setImportDate(null)} />
           ) : <>
           {activeTab === "dashboard" && userRole === "student" && (
@@ -1137,55 +1141,13 @@ function App() {
           )}
           {activeTab === "dashboard" && userRole === "parent" && (
             <div className="home-grid">
-              <header className="day-hero">
-                <div className="hero-copy">
-                  <p><CalendarCheck size={17} />{heroDate.getMonth() + 1} 月 {heroDate.getDate()} 日 · {getChineseWeekday(currentDate)}</p>
-                  <h2>{state.settings.childName || "小朋友"}，{!todayTasks.length ? "今天想学点什么？" : outstanding.length ? <>还有 <strong>{outstanding.length}</strong> 项作业</> : "今天的作业都完成啦！"}</h2>
-                  <div className="hero-totals">
-                    <span><CheckCircle2 />已完成 <b>{completedToday.length}/{todayTasks.length}</b></span>
-                    <span><Clock />已学 <b>{studyMinutesToday}</b> 分钟</span>
-                    <button onClick={() => setActiveTab("rewards")}><Star />积分 <b>{state.points}</b><ChevronRight /></button>
-                  </div>
-                  <div className="hero-track" role="progressbar" aria-label="今日完成率" aria-valuenow={completionRate}>
-                    <i style={{ width: completionRate + "%" }} />
-                  </div>
-                </div>
-                <PlanetScene className="hero-planet" />
-              </header>
-              <section className="home-card app-panel shadow-soft">
-                <div className="home-heading">
-                  <h2><BookOpen size={22} />今日作业</h2>
-                  <button onClick={() => showPlans()}>全部计划<ChevronRight size={17} /></button>
-                </div>
-                {outstanding.slice(0, 3).map((task) => {
-                  const color = getSubjectColor(subjects, task.category);
-                  const running = task.status === "running";
-                  return (
-                    <div key={task.id} className="today-line">
-                      <span className="today-subject" style={{ "--subject": color } as React.CSSProperties}>{task.category}</span>
-                      <div>
-                        <h3>{task.title}</h3>
-                        <p>{running ? <><LiveClock task={task} /> · </> : task.status === "paused" ? "已暂停 · " : ""}
-                          计划 {getTaskPlannedMinutesForDate(task, currentDate)} 分钟
-                        </p>
-                      </div>
-                      <button className={running ? "secondary-button" : "primary-button"} disabled={busyTaskId !== null}
-                        onClick={() => running ? study.open(task.id) : void study.start(task)}>
-                        {running ? <Timer size={18} /> : <Play size={16} fill="currentColor" />}
-                        {running ? "专注" : task.status === "paused" ? "继续" : "开始"}
-                      </button>
-                    </div>
-                  );
-                })}
-                {!outstanding.length && (
-                  <div className="home-empty">
-                    <CheckCircle2 size={32} />
-                    <p>{todayTasks.length ? "全部完成，休息一下吧！" : "今天还没有安排作业。"}</p>
-                    <button className="secondary-button" onClick={() => showPlans(true)}><Plus size={18} />添加作业</button>
-                  </div>
-                )}
-                {outstanding.length > 3 && <button className="more-tasks" onClick={() => showPlans()}>还有 {outstanding.length - 3} 项待完成<ChevronRight size={16} /></button>}
-              </section>
+              <ParentOverview name={state.settings.childName || "小朋友"} date={currentDate} tasks={todayTasks}
+                done={completedToday.length} minutes={studyMinutesToday} points={state.points}
+                pendingRewards={redemptionGroups(state.ledger).pending.length} subjects={subjects}
+                onPlans={()=>showPlans()} onAdd={()=>showPlans(true)} onScan={()=>{setImportDate(today());window.scrollTo(0,0);}}
+                onStats={()=>{setActiveTab("stats");window.scrollTo(0,0);}}
+                onRewards={()=>{setActiveTab("rewards");window.scrollTo(0,0);}}
+                onAI={openAISettings} aiPanel={<BuddyUsage {...aiUsage} openSettings={openAISettings}/>} />
               {widgets}
               <BadgeGoal wall={wall} onVisit={() => visitBadges()} />
               <TotalHistory tasks={state.tasks} date={currentDate} study={study} onRemove={requestDeleteTask} />
@@ -1801,9 +1763,12 @@ function App() {
                     onClick={()=>restoreSnapshot(s)}>恢复</button>
                 </div>)}
               </Panel>
-              {userRole==="parent" && <Panel title="AI 伙伴">
-                <BuddySettings family={familyCode} current={buddy} savedCode={ocrConfig.accessCode} onChange={setBuddy}/>
-              </Panel>}
+              {userRole==="parent" && <div id="buddy-settings" className="scroll-mt-24 space-y-5">
+                <BuddyUsage {...aiUsage}/>
+                <Panel title="AI 伙伴">
+                  <BuddySettings family={familyCode} current={buddy} savedCode={ocrConfig.accessCode} onChange={setBuddy}/>
+                </Panel>
+              </div>}
               <Panel title="拍照识别">
                 <OcrSettings familyCode={familyCode} current={ocrConfig} onSave={setOcrConfig} />
               </Panel>

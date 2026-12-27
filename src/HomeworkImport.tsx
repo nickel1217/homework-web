@@ -13,6 +13,7 @@ type ImportProps = {
   subjects: Subject[];
   history: Task[];
   config: OcrPreferences;
+  initialDrafts?: OcrDraftTask[];
   onSave: (drafts: Array<OcrDraftTask & { id: string }>) => Promise<void>;
   onClose: () => void;
 };
@@ -52,13 +53,15 @@ function isPlannedOn(task: Task, date: string) {
   return Boolean(task.endTime && new Date(task.endTime) >= new Date(date + "T00:00:00"));
 }
 
-export function HomeworkImport({ date, subjects, history, config, onSave, onClose }: ImportProps) {
+export function HomeworkImport({ date, subjects, history, config, onSave, onClose, initialDrafts }: ImportProps) {
   const camera = useRef<HTMLInputElement>(null);
   const album = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
   const [mode, setMode] = useState<OcrMode>(config.mode);
   const [text, setText] = useState("");
-  const [rows, setRows] = useState<Row[]>([]);
+  const [rows, setRows] = useState<Row[]>(() => (initialDrafts ?? []).map(draft=>({
+    id:crypto.randomUUID(),draft,minutes:draft.plannedMinutes?.toString(),
+  })));
   const [reading, setReading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState("");
@@ -208,10 +211,11 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
     <section className="homework-import">
       <div className="app-panel import-panel">
         <header className="import-heading">
-          <h2>录入作业</h2>
+          <h2>{initialDrafts ? "伙伴整理的作业" : "录入作业"}</h2>
           <time dateTime={date}>{date}</time>
           <button disabled={saving} onClick={onClose}>取消</button>
         </header>
+        {initialDrafts ? <p className="mt-3 text-sm text-slate-600">还没有写入计划。请检查有没有遗漏、科目和预计用时是否正确，再点击“全部添加”。</p> : <>
         <div className="import-mode">
           <div className="import-switch" role="group" aria-label="本次照片识别方式">
             {(["deepseek", "baidu", "dual"] as const).map(option => (
@@ -271,6 +275,7 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
           {reading && <button onClick={stopReading}>停止识别</button>}
         </div>
         {error && <p className="import-warning" role="alert">{error}</p>}
+        </>}
       </div>
 
       <div className="app-panel import-panel">
@@ -280,7 +285,7 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
             <Plus size={18} />补一项
           </button>
         </header>
-        {!rows.length && <p className="import-empty">识别后可以逐项修改，确认后才会加入计划。</p>}
+        {!rows.length && <p className="import-empty">{initialDrafts ? "草稿已清空，可以手动补一项或取消。" : "识别后可以逐项修改，确认后才会加入计划。"}</p>}
         <fieldset disabled={saving}>
           {preview.map(({ id, draft, warning, value, valid, estimate, source, reference }, index) => (
             <div key={id} className="import-row">
@@ -324,7 +329,7 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
               <div className="import-hints">
                 {warning && <strong>{warning}</strong>}
                 {!valid && <strong>请填 1 至 1440 的整数</strong>}
-                <span>{source} {estimate} 分钟</span>
+                <span>{draft.plannedMinutes && initialDrafts ? "你填写的用时 " + draft.plannedMinutes : source+" "+estimate} 分钟</span>
               </div>
             </div>
           ))}

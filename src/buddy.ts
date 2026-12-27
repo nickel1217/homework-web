@@ -5,16 +5,16 @@ export type BuddyRules = {
 };
 export type BuddyConfig = BuddyRules & { token:string };
 export type BuddyLine = {role:"user"|"assistant";text:string};
-export type BuddyReply = {text:string;mood:"smile"|"cheer"|"calm"|"think";remaining:number;seconds:number};
+export type BuddyReply = {tasks?:BuddyDraft[];text:string;mood:"smile"|"cheer"|"calm"|"think";remaining:number;seconds:number};
 export type BuddyContext = {
   minutes:number; done:number; pending:number; days:number; focus:boolean;
   subjects:{name:string;minutes:number}[]; points:number; wishGap?:number;
 };
 
-export const dailyChoices=[5,10,20,30];
-export const minuteChoices=[5,10,15];
+export const dailyChoices=[5,10,20,30,50,80,100,150,200];
+export const minuteChoices=[5,10,15,20,30];
 export const tutorChoices={off:"关闭作业辅导",hint:"只给思路",step:"分步引导",explain:"讲原理和例题"};
-export const defaultBuddy:BuddyRules = {daily:20, minutes:10, tutor:"step", fun:true};
+export const defaultBuddy:BuddyRules = {daily:80, minutes:15, tutor:"step", fun:true};
 const endpoint="https://ufxmtxyziymozszkoajw.supabase.co/functions/v1/study-buddy";
 const tokenPattern=/^[0-9a-f]{64}$/;
 export const buddyKey=(family:string)=>"homework-buddy-v1:"+family;
@@ -45,6 +45,7 @@ export function buddySubjects(tasks:{category:string;minutes:number}[]) {
 
 const errors:Record<string,string> = {
   unauthorized:"家庭识别码不正确，请核对后再试。",
+  egg:"伙伴还没破壳，或成长记录已更新。请回首页同步后再试。",
   disabled:"这台设备尚未开启 AI 伙伴，请家长检查设置。",
   not_configured:"AI 服务尚未配置好，请家长检查 Supabase 设置。",
   daily_limit:"今天的聊天次数用完啦，明天再来吧！",
@@ -57,7 +58,8 @@ async function request(token:string, body:object, signal:AbortSignal, code?:stri
   const timeout=AbortSignal.timeout(28000);
   const failed="暂时连不上 AI 伙伴，请稍后再试。";
   try {
-    const headers=new Headers({"Content-Type":"application/json","X-Buddy-Token":token});
+    const headers=new Headers({"Content-Type":"application/json"});
+    if (token) headers.set("X-Buddy-Token",token);
     if (code) headers.set("X-OCR-Code",code);
     const result=await fetch(endpoint,{method:"POST",headers,body:JSON.stringify(body),
       credentials:"omit",redirect:"error",cache:"no-store",signal:AbortSignal.any([signal,timeout])});
@@ -94,14 +96,51 @@ export async function disableBuddy(family:string, config:BuddyConfig, signal:Abo
   localStorage.removeItem(buddyKey(family));
 }
 
+export type BuddyDraft = {category:string;title:string;plannedMinutes?:number};
+type UsageCount = {calls:number;input:number;output:number;unknown:number};
+export type BuddyUsageReport = {
+  scope:"device"|"all"; today:UsageCount; month:UsageCount; days:(UsageCount & {date:string})[];
+};
+
+export async function fetchBuddyUsage(config:BuddyConfig|undefined,code:string,signal:AbortSignal):Promise<BuddyUsageReport> {
+  code=code.trim();
+  if (code && (!/^[!-~]{16,128}$/.test(code) || /^sk[-_]/i.test(code))) throw new Error("请填写家庭识别码，不要使用 API Key。");
+  if (!code && (!config || !isValid(config))) throw new Error("请用家庭识别码查看全部设备的用量。");
+  const scope=code?"all":"device";
+  const report=await request(code?"":config!.token,{action:"usage",scope},signal,code);
+  const valid=(row:UsageCount)=>row && [row.calls,row.input,row.output,row.unknown].every(n=>Number.isSafeInteger(n)&&n>=0)
+    && row.unknown<=row.calls;
+  if (report?.ok!==true || report.scope!==scope || !valid(report.today) || !valid(report.month) ||
+    !Array.isArray(report.days) || report.days.length!==7 ||
+    report.days.some((row:BuddyUsageReport["days"][number])=>!valid(row)||!/^\d{4}-\d\d-\d\d$/.test(row.date))) {
+    throw new Error("暂时无法确认用量，请稍后刷新。");
+  }
+  const counts=({calls,input,output,unknown}:UsageCount)=>({calls,input,output,unknown});
+  return {scope,today:counts(report.today),month:counts(report.month),
+    days:report.days.map((row:BuddyUsageReport["days"][number])=>({...counts(row),date:row.date}))};
+}
+
+function pickDrafts(value:unknown):BuddyDraft[] {
+  if (!Array.isArray(value) || value.length>8) throw new Error("没有识别出可靠的作业，请重新描述。");
+  return value.map(item=>{
+    const {title,category,plannedMinutes}=item??{};
+    if (typeof title!=="string" || !title.trim() || [...title].length>100 || !(subjects.includes(category)||category==="其他") ||
+      (plannedMinutes!==undefined && (!Number.isInteger(plannedMinutes)||plannedMinutes<1||plannedMinutes>1440))) {
+      throw new Error("请核对科目、内容和分钟数，再试一次。");
+    }
+    return {title:title.trim(),category,plannedMinutes};
+  });
+}
+
 export async function askBuddy(config:BuddyConfig,species:CompanionSpecies,ctx:BuddyContext,message:string,
-  history:BuddyLine[], signal:AbortSignal):Promise<BuddyReply> {
+  history:BuddyLine[], signal:AbortSignal, revision:string|undefined, draft=false):Promise<BuddyReply> {
+  if (!revision || ctx.days<7) throw new Error(errors.egg);
   if (!isValid(config)) throw new Error(errors.disabled);
   if (!message.trim() || [...message].length>200) throw new Error(errors.invalid);
   const {minutes,done,pending,points,days,subjects,focus,wishGap}=ctx;
   const data=await request(config.token,{
-    action:"use",species,message:message.trim(),
-    history:history.slice(-4).map(({role,text})=>({role,text})),
+    action:draft?"draft":"use",revision,species,message:message.trim(),
+    history:draft?[]:history.slice(-4).map(({role,text})=>({role,text})),
     context:{minutes,done,pending,points,days,subjects:buddySubjects(subjects.map(({name,minutes})=>({category:name,minutes}))),focus,wishGap}
   },signal);
   if (typeof data?.text!=="string" || !data.text.trim() || [...data.text].length>150 ||
@@ -110,5 +149,6 @@ export async function askBuddy(config:BuddyConfig,species:CompanionSpecies,ctx:B
     throw new Error("没有收到合适的回答，换个问题试试吧。");
   }
   const {text,mood,remaining,seconds}=data;
+  if (draft && data.tasks) return {text,mood,remaining,seconds,tasks:pickDrafts(data.tasks)};
   return {text,mood,remaining,seconds};
 }
