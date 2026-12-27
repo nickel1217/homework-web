@@ -1,10 +1,15 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Check, ChevronRight, Heart, LockKeyhole, Music2, Star, X } from "lucide-react";
-import { companionProgress, companionSpecies, stages, validCompanionName, type CompanionProfile, type CompanionSpecies } from "./companionLogic";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { Check, ChevronRight, Heart, LockKeyhole, Music2, RotateCcw, Star, X } from "lucide-react";
+import { companionProgress, companionSpecies, hatchDue, stages, validCompanionName, type CompanionProfile, type CompanionSpecies } from "./companionLogic";
 import { friends, StarFriend } from "./StarFriend";
+import { BuddyChat, type ChatProps } from "./BuddyChat";
+import { HatchDialog } from "./HatchDialog";
 import "./companion.css";
 
 type Props = {
+  family: string;
+  celebrate: boolean;
+  chat?: ChatProps;
   profile?: CompanionProfile;
   today: string;
   disabled?: boolean;
@@ -103,16 +108,45 @@ function greeting(days: number, level: number, learned: boolean) {
   return ["不赶路，我们慢慢来。", "先选一件最想做的事吧。", "想休息时，我们就一起看星星。"][days % 3];
 }
 
+function rememberHatch(key:string, status:"egg"|"seen") {
+  try { localStorage.setItem(key,status); } catch { /* storage may be unavailable */ }
+}
+
 export function Companion(props:Props) {
-  const { profile, today } = props;
-  const [open,setOpen] = useState(false);
+  const { profile, today, family, celebrate, chat } = props;
+  const [panel,setPanel] = useState<"profile"|"closet"|"chat"|"hatch">();
+  const close = () => setPanel(undefined);
   const days = profile?.days.length ?? 0;
   const learned = profile?.days.includes(today) ?? false;
   const { level, xp, progress, stage, next, remaining } = companionProgress(days);
+  // Keep the surprise for the child, even when the parent synced the seventh day.
+  // Key by adoption time: everyday progress and new outfits change the revision.
+  const key = "homework-hatch:" + family + ":" + profile?.adoptedAt;
+  const dismissed = useRef(false);
+  useLayoutEffect(() => {
+    if (!profile || dismissed.current) return;
+    let status: string | null = null;
+    try { status = localStorage.getItem(key); } catch { /* session only */ }
+    if (level === 1) {
+      if (!status) rememberHatch(key, "egg");
+      return;
+    }
+    if (!celebrate || panel || !hatchDue(days,status)) return;
+    const reveal = () => { if (!document.hidden) setPanel("hatch"); };
+    reveal();
+    document.addEventListener("visibilitychange", reveal);
+    return () => document.removeEventListener("visibilitychange", reveal);
+  }, [profile, key, level, days, celebrate, panel]);
+  function finishHatch(start: boolean) {
+    dismissed.current = true;
+    rememberHatch(key, "seen");
+    setPanel(start ? chat ? "chat" : "closet" : undefined);
+  }
+
   return <>
     <button className="companion-card app-panel shadow-soft" type="button" aria-haspopup="dialog"
       aria-label={profile ? "成长伙伴："+profile.name+"，"+stage.name+"，"+xp+" EXP" : "领养成长伙伴"}
-      data-learned={learned} onClick={()=>setOpen(true)}>
+      data-learned={learned} onClick={()=>setPanel("profile")}>
       <StarFriend species={profile?.species ?? "rabbit"} level={level} outfit={profile?.outfit} happy={learned}/>
       <span className="friend-caption">
         <strong>{profile ? profile.name : "领养成长伙伴"}
@@ -125,17 +159,23 @@ export function Companion(props:Props) {
       </span>
       <ChevronRight size={20} aria-hidden/>
     </button>
-    {open && <CompanionDialog {...props} onClose={()=>setOpen(false)}/>}
+    {profile && chat && panel!=="hatch" && <BuddyChat {...chat} profile={profile}
+      key={JSON.stringify([chat.config.daily,chat.config.minutes,chat.config.tutor,chat.config.fun])}
+      open={panel==="chat"} onOpen={()=>setPanel("chat")} onClose={close}/>}
+    {profile && panel==="hatch" && <HatchDialog profile={profile} chat={!!chat}
+      onClose={()=>finishHatch(false)} onTry={()=>finishHatch(true)}/>}
+    {(panel==="profile" || panel==="closet") && <CompanionDialog {...props} showCloset={panel==="closet"} onClose={close}/>}
   </>;
 }
 
-function CompanionDialog({ profile, today, disabled, onSave, onClose }: Props & {onClose:()=>void}) {
+function CompanionDialog({ profile, today, disabled, onSave, onClose, chat, showCloset }: Props & {showCloset:boolean; onClose:()=>void}) {
+  const [replay,setReplay] = useState(false);
   const ref = useRef<HTMLDialogElement>(null);
   const originalRevision = useRef(profile?.revision);
   const stale = profile?.revision !== originalRevision.current;
   const [name,setName] = useState(profile?.name ?? "小星");
   const [species,setSpecies] = useState<CompanionSpecies>(profile?.species ?? "rabbit");
-  const [closet,setCloset] = useState(false);
+  const [closet,setCloset] = useState(showCloset);
   const [outfit,setOutfit] = useState(profile?.outfit ?? "plain");
   const [saving,setSaving] = useState(false);
   const [error,setError] = useState("");
@@ -174,6 +214,10 @@ function CompanionDialog({ profile, today, disabled, onSave, onClose }: Props & 
       </header>
       <div className="friend-scroll">
         <FriendScene key={species} species={species} level={level} outfit={outfit} days={days} learned={learned}/>
+        {profile && level>1 && <button className="hatch-replay" type="button" disabled={saving} onClick={()=>setReplay(true)}>
+          <RotateCcw size={16} aria-hidden/> 回看破壳动画
+        </button>}
+        {profile && level>1 && replay && <HatchDialog profile={profile} chat={!!chat} onClose={()=>setReplay(false)}/>}
         <label className="friend-name">伙伴名字
           <input className="input" autoComplete="off" placeholder="给伙伴起个名字" value={name}
             aria-invalid={!nameValid} onChange={e=>setName(e.target.value)} disabled={saving}/>

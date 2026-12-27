@@ -3,10 +3,21 @@ import assert from "node:assert/strict";
 import { fetchCloudData, restoreCloudBackup, saveCompanion, saveWish, updateCloudSettings } from "../src/supabase.ts";
 import { parseBackup } from "../src/backup.ts";
 import {
-  companionProgress, companionSpecies, growCompanion, validCompanion, validCompanionName, stages,
+  companionProgress, companionSpecies, growCompanion, hatchDue, validCompanion, validCompanionName, stages,
 } from "../src/companionLogic.ts";
 
 const day = "2026-05-03";
+
+test("破壳只在到达门槛或曾见过蛋且错过破壳时自动触发，已看过或老伙伴不重复弹出", () => {
+  assert.equal(hatchDue(6, "egg"), false);
+  assert.equal(hatchDue(7, null), true);
+  assert.equal(hatchDue(7, "egg"), true);
+  assert.equal(hatchDue(8, "egg"), true);
+  assert.equal(hatchDue(7, "seen"), false);
+  assert.equal(hatchDue(8, "seen"), false);
+  assert.equal(hatchDue(90, null), false);
+});
+
 const at = (time, date = day) => new Date(date + "T" + time).toISOString();
 const next = "2026-05-04";
 const profile = { adoptedAt: at("17:00"), days: [], outfit: "plain", name: "小星" };

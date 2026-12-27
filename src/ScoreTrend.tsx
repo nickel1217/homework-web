@@ -36,7 +36,7 @@ function deltaText(delta: number | null) {
   return delta > 0 ? `+${delta}` : String(delta);
 }
 
-export function ScoreTrend({ exams, subjects }: { exams: ExamRecord[]; subjects: Subject[] }) {
+export function ScoreTrend({ exams, subjects, summaryOnly = false }: { exams: ExamRecord[]; subjects: Subject[]; summaryOnly?: boolean }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const { rows, series } = useMemo(() => buildScoreTrend(exams, subjects), [exams, subjects]);
   const selected = series.find(({ subject }) => subject.id === selectedId);
@@ -56,23 +56,24 @@ export function ScoreTrend({ exams, subjects }: { exams: ExamRecord[]; subjects:
         <p className="trend-empty">{!exams.length ? "记录第一场考试后，就能在这里看到成绩。" : "暂无可显示的成绩，请检查首页科目设置。"}</p>
       ) : (
         <>
-          <div className="trend-subjects" role="group" aria-label="最新成绩和同科变化，选择科目查看单科趋势">
-            {series.length > 1 && (
+          <div className="trend-subjects" role="group" aria-label={summaryOnly ? "最新成绩和同科变化" : "最新成绩和同科变化，选择科目查看单科趋势"}>
+            {!summaryOnly && series.length > 1 && (
               <button type="button" aria-pressed={!selected} onClick={() => setSelectedId(null)}>全部</button>
             )}
             {series.map(({ subject, date, latest, delta }) => {
               const focused = subject === selected?.subject;
               const summary = `${subject.name} ${date}，${latest.exams.length > 1 ? "平均" : ""}${latest.score} 分，${delta === null ? "首次记录" : "比上次 " + deltaText(delta)}`;
-              return (
-                <button
-                  type="button" key={subject.id} title={summary} aria-label={summary}
-                  aria-pressed={focused} onClick={() => setSelectedId(focused ? null : subject.id)}
-                >
+              const details = <>
                   <i style={{ backgroundColor: subject.color }} />
                   {subject.name}
                   <strong>{latest.score}</strong>
                   <small className={delta !== null && delta > 0 ? "trend-gain" : undefined}>{deltaText(delta)}</small>
-                </button>
+              </>;
+              return summaryOnly ? <span className="trend-result" key={subject.id} title={summary}>{details}</span> : (
+                <button
+                  type="button" key={subject.id} title={summary} aria-label={summary}
+                  aria-pressed={focused} onClick={() => setSelectedId(focused ? null : subject.id)}
+                >{details}</button>
               );
             })}
           </div>

@@ -51,6 +51,12 @@ export function companionProgress(days: number) {
   };
 }
 
+// A returning child can have crossed the threshold on another device.
+// Older companions that never showed an egg here can still replay manually.
+export function hatchDue(days: number, previous: string | null) {
+  return previous !== "seen" && (days === stages[1].days || (previous === "egg" && days > stages[1].days));
+}
+
 /** Count only activity after adoption, including the first partial day.
  * A new completion or one minute of saved work earns the day. Running
  * timers alone don't count, and editing/deleting work never revokes XP. */

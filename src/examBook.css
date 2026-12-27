@@ -1,0 +1,108 @@
+.marks {
+  container-type:inline-size;
+  font-variant-numeric:tabular-nums;
+  color:#172540;
+}
+.marks-heading, .marks-bar, .mark-views, .mark-filter, .mark-choices, .mark-choices button, .mark-views button,
+.marks-caption, .mark-confirm, .mark-reset, .mark-edit {
+  display:flex; align-items:center; gap:.5rem;
+}
+.marks-heading, .marks-bar, .marks-caption { justify-content:space-between; }
+.marks-heading { margin:.2rem 0 1rem; }
+.marks-heading h2 { font-size:clamp(1.4rem,3cqw,1.8rem); font-weight:900; letter-spacing:.02em; }
+.marks-heading .primary-button { padding-inline:1.3rem; }
+.marks-paper { padding:clamp(.85rem,2.4cqw,1.6rem); border-radius:24px; min-width:0; }
+.mark-views { padding:4px; background:var(--theme-bg); border-radius:17px; gap:3px; }
+.mark-views button, .mark-filter, .mark-choices button, .mark-reset, .mark-filters button {
+  font-weight:750; color:#465670; min-height:44px; border-radius:13px; padding:.35rem 1rem;
+}
+.mark-views button[aria-pressed=true] { background:var(--theme-primary); color:white; }
+.mark-filter { border:1px solid #dae2ee; font-size:.94rem; }
+.mark-filter[aria-expanded=true], .mark-reset, .mark-choices button[aria-pressed=true] {
+  color:var(--theme-ink); background:var(--theme-soft); border-color:var(--theme-soft-strong);
+}
+.marks-bar { flex-wrap:wrap; }
+.mark-options { padding-bottom:.75rem; border-bottom:1px solid #e6edf5; }
+.mark-choices { flex-wrap:wrap; gap:.25rem .45rem; }
+.mark-choices button { font-size:.96rem; border:1px solid transparent; padding-inline:.82rem; }
+.mark-choices button:hover, .mark-row:hover { background:var(--theme-bg); }
+.mark-choices i { flex:none; width:11px; height:11px; border-radius:50%; }
+.mark-filters { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:1rem; align-items:end; margin:.9rem 0 .35rem; }
+.mark-filters label { font-size:.9rem; font-weight:700; }
+.mark-filters select { display:block; width:100%; margin-top:.32rem; font-size:1rem; }
+.mark-filters button, .mark-more { color:var(--theme-primary-hover); }
+.mark-reset { margin-top:.45rem; font-size:.88rem; }
+.mark-confirm { margin-top:1rem; border-radius:12px; background:#e5faf0; color:#116341; font-weight:750; padding:.6rem .92rem; }
+.mark-confirm svg:last-child { margin-left:1rem; }
+.marks-caption { margin:1rem 0 .7rem; }
+.marks-caption h3 { font-weight:850; font-size:1.13rem; }
+.marks-caption > span, .mark-header { color:#596883; font-size:.9rem; font-weight:600; }
+.mark-header, .mark-row {
+  display:grid; align-items:center; width:100%; gap:1rem; text-align:left;
+  grid-template-columns:5rem 5.5rem minmax(0,1fr) minmax(8.5rem,15%) minmax(7.25rem,18%) 2.4rem;
+  padding:.95rem .85rem;
+}
+.mark-header { padding-block:.64rem; background:#f3f6fb; border-radius:11px; }
+.mark-row { border-bottom:1px solid #e7edf5; border-radius:7px; }
+.mark-row time { color:#263752; font-weight:800; }
+.mark-row small, .mark-detail { display:block; font-weight:550; font-size:.86rem; color:#596883; }
+.mark-detail span { display:block; }
+.mark-subject {
+  justify-self:start; border-radius:11px; font-weight:850; font-size:.96rem;
+  background:color-mix(in srgb,var(--ink) 11%,white); color:color-mix(in srgb,var(--ink) 65%,#091427);
+  padding:.28rem .78rem;
+}
+.mark-title { font-size:1.05rem; font-weight:800; }
+.mark-title small { margin-top:.2rem; }
+.mark-number { color:#586781; font-weight:600; font-size:.95rem; }
+.mark-number b { color:#14223d; font-weight:900; font-size:1.6rem; line-height:1.2; }
+.mark-edit { color:#60718c; justify-content:center; }
+.mark-row:hover .mark-edit { color:var(--theme-primary); }
+.mark-more { display:block; min-height:48px; width:100%; margin-top:.45rem; font-weight:800; }
+.marks-empty { display:grid; justify-items:center; gap:.6rem; padding:clamp(2rem,10cqw,6rem) 1rem; text-align:center; color:#56657d; }
+.marks-empty h3 { font-size:1.22rem; color:#192845; font-weight:800; }
+.marks-empty svg { color:var(--theme-primary); }
+.marks .score-trend-card { padding:1.25rem .25rem .35rem; box-shadow:none; }
+.trend-result { display:flex; align-items:center; gap:.4rem; font-size:.95rem; font-weight:700; margin-right:.8rem; }
+@container (max-width:760px) {
+  .mark-choices { order:3; width:100%; }
+  .mark-header { display:none; }
+  .mark-row { grid-template-columns:4.8rem minmax(0,1fr) auto 1.25rem; gap:.3rem .7rem; padding:.8rem .3rem; }
+  .mark-row time { grid-column:2/4; grid-row:2; display:flex; flex-direction:row-reverse; justify-content:end; gap:.15rem; color:#576880; font-size:.86rem; font-weight:550; }
+  .mark-row time small { font-size:inherit; }
+  .mark-subject { grid-area:1/1/3; }
+  .mark-title { grid-area:1/2; }
+  .mark-number { grid-area:1/3; text-align:right; }
+  .mark-detail { grid-column:2/5; display:flex; flex-wrap:wrap; gap:.25rem .75rem; }
+  .mark-detail:empty { display:none; }
+  .mark-edit { grid-area:1/4; }
+  .mark-filters { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.6rem; }
+}
+@container (max-width:505px) {
+  .marks-paper { border-radius:19px; }
+  .mark-views button, .mark-filter { font-size:.9rem; gap:.23rem; padding-inline:.56rem; }
+  .mark-choices { gap:.2rem; }
+  .mark-choices button { font-size:.91rem; padding-inline:.58rem; }
+  .mark-row { grid-template-columns:minmax(0,1fr) auto; gap:.38rem; }
+  .mark-subject { grid-area:1/1; font-size:.9rem; }
+  .mark-title { grid-area:2/1; font-size:1.02rem; }
+  .mark-number { grid-area:2/2; max-width:8rem; }
+  .mark-row time { grid-area:1/2; justify-content:start; }
+  .mark-detail { grid-column:1/-1; }
+  .mark-edit { display:none; }
+  .mark-filters select { padding-inline:.3rem; }
+}
+@container (max-width:330px) {
+  .mark-views svg { display:none; }
+  .mark-filter { padding-inline:.42rem; }
+}
+@media (min-width:600px) and (max-height:510px) {
+  .marks-paper { padding-block:.6rem; }
+  .marks-heading { margin:0 0 .5rem; }
+  .marks-caption { display:none; }
+  .mark-options { padding-bottom:.4rem; border:0; }
+  .mark-header { padding-block:.36rem; }
+  .mark-row { padding-block:.6rem; }
+  .mark-views button, .mark-filter, .mark-choices button { padding-inline:.55rem; }
+  .mark-choices { order:0; width:auto; }
+}

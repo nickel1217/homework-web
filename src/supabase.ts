@@ -848,9 +848,9 @@ function toExamRow(familyCode: string, exam: ExamRecord): ExamRow {
     exam_name: exam.examName,
     score: exam.score,
     total_score: exam.totalScore,
-    average_score: exam.averageScore,
-    class_rank: exam.classRank,
-    grade_rank: exam.gradeRank,
+    average_score: exam.averageScore ?? null,
+    class_rank: exam.classRank ?? null,
+    grade_rank: exam.gradeRank ?? null,
     reward_points: exam.rewardPoints ?? 0,
     exam_date: exam.examDate,
   };

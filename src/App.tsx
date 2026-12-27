@@ -65,7 +65,7 @@ import { elapsedSeconds, formatClock, getTaskDueDate, getTaskElapsedMinutes, toE
 import "./workspace.css";
 import { loadOcrPreferences, type OcrDraftTask } from "./ocr";
 import { OcrSettings } from "./OcrSettings";
-import { BuddyChat } from "./BuddyChat";
+import { ExamPage } from "./ExamPage";
 import { BuddySettings } from "./BuddySettings";
 import { buddyKey, buddySubjects, loadBuddy } from "./buddy";
 import { wishProgress, redemptionGroups } from "./redemptions";
@@ -128,9 +128,6 @@ const tabs: Array<{ id: Tab; label: string; icon: React.ElementType }> = [
 
 const palette = ["#2563eb", "#16a34a", "#f59e0b", "#9333ea", "#ef4444", "#0d9488"];
 const assignmentTypes = ["课堂作业", "课外作业"] as const;
-const examTypes = ["单元测试", "随堂测试", "月考", "期中期末考试"];
-const grades = ["一年级", "二年级", "三年级", "四年级", "五年级", "六年级", "初一", "初二", "初三", "高一", "高二", "高三"];
-const semesters = ["上学期", "下学期"];
 const themeOptions: Array<{ id: ThemeId; name: string; description: string; icon: React.ElementType; colors: [string, string] }> = [
   { id: "cloud", name: "云朵蓝", description: "清爽安静，适合每天使用", icon: CloudSun, colors: ["#2563eb", "#dbeafe"] },
   { id: "candy", name: "草莓糖", description: "粉红糖果和圆点泡泡", icon: Sparkles, colors: ["#db2777", "#fce7f3"] },
@@ -208,25 +205,6 @@ function App() {
   const [taskTypeFilter, setTaskTypeFilter] = useState("全部类别");
   const [taskStatusFilter, setTaskStatusFilter] = useState("全部状态");
   const [taskSort, setTaskSort] = useState<TaskSort>("default");
-  const [examDraft, setExamDraft] = useState({
-    subject: "数学",
-    examType: "单元测试",
-    grade: "三年级",
-    semester: "下学期",
-    examName: "",
-    score: 95,
-    totalScore: 100,
-    averageScore: 0,
-    classRank: 0,
-    rewardPoints: 0,
-    examDate: today(),
-  });
-  const [editingExamId, setEditingExamId] = useState<string | null>(null);
-  const [examError, setExamError] = useState("");
-  const [examSubjectFilter, setExamSubjectFilter] = useState("全部学科");
-  const [examTypeFilter, setExamTypeFilter] = useState("全部类别");
-  const [examGradeFilter, setExamGradeFilter] = useState("全部年级");
-  const [examSemesterFilter, setExamSemesterFilter] = useState("全部学期");
   const [subjectDraft, setSubjectDraft] = useState<Subject>({ id: "", name: "", color: "#2563eb", showOnHome: true, sortOrder: 10 });
   const [badgeFilter, setBadgeFilter] = useState<BadgeFilter>("all");
   const pinKey = "homework-web-badge-target:" + familyCode;
@@ -536,13 +514,6 @@ function App() {
     subjects,
   );
   const selectedDateCompleted = filteredTasks.filter(t => t.status === "completed").length;
-  const filteredExams = state.exams.filter(
-    (exam) =>
-      (examSubjectFilter === "全部学科" || exam.subject === examSubjectFilter) &&
-      (examTypeFilter === "全部类别" || exam.examType === examTypeFilter) &&
-      (examGradeFilter === "全部年级" || exam.grade === examGradeFilter) &&
-      (examSemesterFilter === "全部学期" || exam.semester === examSemesterFilter),
-  );
   const weekDays = getWeekDays(selectedTaskDate);
 
   const progress = useMemo(
@@ -812,65 +783,6 @@ function App() {
     setTaskForm(null);
   };
 
-  const addExam = async () => {
-    if (syncFailed) return setExamError("成绩需要联网保存，请先同步。");
-    if (!examDraft.examDate) return setExamError("请选择考试日期。");
-    if (!examDraft.examName.trim()) {
-      setExamError("请填写考试名称。");
-      return;
-    }
-    if (!Number.isFinite(examDraft.totalScore) || examDraft.totalScore <= 0) {
-      setExamError("满分必须大于 0。");
-      return;
-    }
-    if (!Number.isFinite(examDraft.score) || examDraft.score < 0 || examDraft.score > examDraft.totalScore) {
-      setExamError("得分应在 0 到满分之间。");
-      return;
-    }
-    if (!Number.isFinite(examDraft.averageScore) || examDraft.averageScore < 0 || examDraft.averageScore > examDraft.totalScore) {
-      setExamError("平均分应在 0 到满分之间；没有数据时可填写 0。");
-      return;
-    }
-    setExamError("");
-    const exam = {
-      ...examDraft,
-      id: editingExamId ?? crypto.randomUUID(),
-      examName: examDraft.examName.trim(),
-      averageScore: examDraft.averageScore > 0 ? examDraft.averageScore : undefined,
-      classRank: examDraft.classRank > 0 ? examDraft.classRank : undefined,
-      rewardPoints: 0,
-    };
-    if (editingExamId) await updateCloudExam(familyCode, exam);
-    else await addCloudExam(familyCode, exam);
-    setExamDraft({ ...examDraft, examName: "" });
-    setEditingExamId(null);
-    await load();
-  };
-
-  const editExam = (exam: ExamRecord) => {
-    setExamError("");
-    setEditingExamId(exam.id);
-    setExamDraft({
-      subject: exam.subject,
-      examType: exam.examType ?? "单元测试",
-      grade: exam.grade ?? "三年级",
-      semester: exam.semester ?? "下学期",
-      examName: exam.examName,
-      score: exam.score,
-      totalScore: exam.totalScore,
-      averageScore: exam.averageScore ?? 0,
-      classRank: exam.classRank ?? 0,
-      rewardPoints: 0,
-      examDate: exam.examDate,
-    });
-  };
-
-  const removeExam = async (id: string) => {
-    if (syncFailed) return setNotice("同步完成后才能删除成绩。");
-    await deleteCloudExam(familyCode, id);
-    await load();
-  };
-
   const saveSubject = async () => {
     if (syncFailed) return setNotice("同步完成后才能保存科目。");
     if (!subjectDraft.name.trim()) return;
@@ -1108,15 +1020,16 @@ function App() {
     }}><Clock size={20}/>近 7 天逾期 · {overdueCount} 项<span>查看清单</span></button>}
     <div className="home-motivation">
       <div className="buddy-stack">
-        <Companion profile={state.settings.companion} today={currentDate} disabled={syncFailed} onSave={onCompanion}/>
-        {buddy && state.settings.companion && <BuddyChat key={JSON.stringify([buddy.daily,buddy.minutes,buddy.tutor,buddy.fun])}
-          profile={state.settings.companion} config={buddy}
-          onReview={drafts=>{setImportPlan({date:today(),drafts});window.scrollTo(0,0);}} context={{
+        <Companion key={state.settings.companion?.adoptedAt} family={familyCode} profile={state.settings.companion}
+          today={currentDate} disabled={syncFailed} onSave={onCompanion}
+          celebrate={userRole==="student" && !(study.running || study.focus || study.sheetOpen || study.progress || restoring || busyTaskId)}
+          chat={buddy && state.settings.companion ? { config:buddy,
+          onReview:drafts=>{setImportPlan({date:today(),drafts});window.scrollTo(0,0);}, context:{
             minutes:studyMinutesToday, done:completedToday.length, pending:outstanding.length,
             focus:!!study.running, days:state.settings.companion.days.length, points:state.points,
             wishGap:wishProgress(state.rewards,state.points,state.settings.wishId)?.gap,
             subjects:buddySubjects(outstanding.map(t=>({category:t.category,minutes:dailyPlan(verifiedById.get(t.id)!,currentDate)}))),
-          }}/>}
+          }} : undefined}/>
       </div>
       <WishGoal rewards={state.rewards} points={state.points} wishId={state.settings.wishId}
         parent={userRole==="parent"} ledger={state.ledger} onVisit={()=>{setActiveTab("rewards");window.scrollTo(0,0);}}/>
@@ -1471,109 +1384,15 @@ function App() {
           )}
 
           {activeTab === "exams" && (
-            <div className="space-y-5">
-              <Header title="成绩记录" subtitle="记录考试，也看见一点点进步。" />
-              <Panel title="添加成绩">
-                <div className="exam-form-main">
-                  <select className="input" value={examDraft.subject} onChange={(event) => setExamDraft({ ...examDraft, subject: event.target.value })}>
-                    {subjects.map((subject) => (
-                      <option key={subject.id}>{subject.name}</option>
-                    ))}
-                  </select>
-                  <select className="input" value={examDraft.examType} onChange={(event) => setExamDraft({ ...examDraft, examType: event.target.value })}>
-                    {examTypes.map((type) => (
-                      <option key={type}>{type}</option>
-                    ))}
-                  </select>
-                  <select className="input" value={examDraft.grade} onChange={(event) => setExamDraft({ ...examDraft, grade: event.target.value })}>
-                    {grades.map((grade) => (
-                      <option key={grade}>{grade}</option>
-                    ))}
-                  </select>
-                  <select className="input" value={examDraft.semester} onChange={(event) => setExamDraft({ ...examDraft, semester: event.target.value })}>
-                    {semesters.map((semester) => (
-                      <option key={semester}>{semester}</option>
-                    ))}
-                  </select>
-                  <input className="input" placeholder="考试名称" value={examDraft.examName} onChange={(event) => setExamDraft({ ...examDraft, examName: event.target.value })} />
-                </div>
-                <div className="exam-form-details">
-                  <NumberInput className="exam-field-small" value={examDraft.score} suffix="得分" onChange={(value) => setExamDraft({ ...examDraft, score: value })} />
-                  <NumberInput className="exam-field-small" value={examDraft.totalScore} suffix="满分" onChange={(value) => setExamDraft({ ...examDraft, totalScore: value })} />
-                  <NumberInput className="exam-field-medium" value={examDraft.averageScore} suffix="平均分" onChange={(value) => setExamDraft({ ...examDraft, averageScore: value })} />
-                  <NumberInput className="exam-field-medium" value={examDraft.classRank} suffix="班级名次" onChange={(value) => setExamDraft({ ...examDraft, classRank: value })} />
-                  <input className="input exam-date-input" type="date" value={examDraft.examDate} onChange={(event) => setExamDraft({ ...examDraft, examDate: event.target.value })} />
-                  <button className="primary-button exam-save-button" onClick={addExam}>
-                    <Save size={20} /> {editingExamId ? "更新" : "保存"}
-                  </button>
-                </div>
-                {examError && <p className="mt-3 rounded-2xl bg-red-50 px-4 py-3 font-bold text-red-600" role="alert">{examError}</p>}
-              </Panel>
-              <Panel title="成绩筛选">
-                <div className="grid gap-3 md:grid-cols-4">
-                  <select className="input" value={examSubjectFilter} onChange={(event) => setExamSubjectFilter(event.target.value)}>
-                    <option>全部学科</option>
-                    {subjects.map((subject) => (
-                      <option key={subject.id}>{subject.name}</option>
-                    ))}
-                  </select>
-                  <select className="input" value={examGradeFilter} onChange={(event) => setExamGradeFilter(event.target.value)}>
-                    <option>全部年级</option>
-                    {grades.map((grade) => (
-                      <option key={grade}>{grade}</option>
-                    ))}
-                  </select>
-                  <select className="input" value={examSemesterFilter} onChange={(event) => setExamSemesterFilter(event.target.value)}>
-                    <option>全部学期</option>
-                    {semesters.map((semester) => (
-                      <option key={semester}>{semester}</option>
-                    ))}
-                  </select>
-                  <select className="input" value={examTypeFilter} onChange={(event) => setExamTypeFilter(event.target.value)}>
-                    <option>全部类别</option>
-                    {examTypes.map((type) => (
-                      <option key={type}>{type}</option>
-                    ))}
-                  </select>
-                </div>
-              </Panel>
-              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                {filteredExams.map((exam) => (
-                  <article className="exam-card" key={exam.id}>
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <span className="pill" style={{ backgroundColor: `${getSubjectColor(subjects, exam.subject)}22`, color: getSubjectColor(subjects, exam.subject) }}>
-                          {exam.subject}
-                        </span>
-                        <h3 className="mt-2 truncate text-lg font-black">{exam.examName}</h3>
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          <span className="mini-tag">{exam.grade}</span>
-                          <span className="mini-tag mini-tag-green">{exam.semester}</span>
-                          <span className="mini-tag mini-tag-blue">{exam.examType}</span>
-                        </div>
-                      </div>
-                      <div className="score-ring" style={{ "--score": `${formatPercent(exam.score, exam.totalScore)}%` } as React.CSSProperties}>
-                        <span>{exam.score}<small>/{exam.totalScore}</small></span>
-                      </div>
-                    </div>
-                    <div className="exam-card-footer">
-                      <div className="exam-card-meta">
-                        <span>{exam.examDate}</span>
-                        {exam.classRank ? <span>班级第 {exam.classRank} 名</span> : null}
-                      </div>
-                      <div className="flex gap-2">
-                        <button className="icon-button" onClick={() => editExam(exam)} aria-label="修改成绩">
-                          <Pencil size={18} />
-                        </button>
-                        <button className="icon-button" onClick={() => removeExam(exam.id)} aria-label="删除成绩">
-                          <Trash2 size={18} />
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            </div>
+            <ExamPage exams={state.exams} subjects={subjects} today={currentDate} offline={syncFailed}
+              onSave={async (exam, editing) => {
+                await (editing ? updateCloudExam : addCloudExam)(familyCode, exam);
+                await load();
+              }}
+              onDelete={async id => {
+                await deleteCloudExam(familyCode, id);
+                await load();
+              }}/>
           )}
 
           {activeTab === "stats" && (
@@ -2350,11 +2169,6 @@ function getWeekDays(dateText: string) {
     item.setDate(monday.getDate() + index);
     return { label, date: toLocalDateInputValue(item) };
   });
-}
-
-function formatPercent(score: number, total: number) {
-  if (!total) return 0;
-  return Math.max(0, Math.min(100, Math.round((score / total) * 100)));
 }
 
 function getTaskStatusLabel(status: Task["status"]) {

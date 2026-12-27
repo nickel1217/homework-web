@@ -5,17 +5,17 @@ import { friends, StarFriend } from "./StarFriend";
 import { askBuddy, type BuddyDraft, type BuddyConfig, type BuddyContext, type BuddyLine, type BuddyReply } from "./buddy";
 import "./buddyChat.css";
 
-type Props = { profile: CompanionProfile; context: BuddyContext; config: BuddyConfig; onReview:(tasks:BuddyDraft[])=>void };
+export type ChatProps = { context: BuddyContext; config: BuddyConfig; onReview:(tasks:BuddyDraft[])=>void };
+type Props = ChatProps & {profile: CompanionProfile};
 
-export function BuddyChat(props: Props) {
-  const [open, setOpen] = useState(false);
+export function BuddyChat({open,onOpen,onClose,...props}: Props & {open:boolean; onOpen:()=>void; onClose:()=>void}) {
   const {level,remaining}=companionProgress(props.profile.days.length);
   if (level===1) return <div className="buddy-lock"><LockKeyhole size={16}/>再学 {remaining} 天，破壳后解锁神秘技能</div>;
   return <>
-    <button type="button" className="buddy-open" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+    <button type="button" className="buddy-open" aria-haspopup="dialog" onClick={onOpen}>
       <MessageCircleMore size={19} aria-hidden/> 和我聊天 <span>AI</span>
     </button>
-    {open && <Conversation {...props} onClose={() => setOpen(false)}/>}
+    {open && <Conversation {...props} onClose={onClose}/>}
   </>;
 }
 
