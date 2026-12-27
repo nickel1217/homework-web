@@ -48,7 +48,7 @@ import { RewardShop, WishGoal } from "./RewardShop";
 import { Companion } from "./Companion";
 import { growCompanion, type CompanionProfile } from "./companionLogic";
 import { TimerReview, TimerHistory } from "./TimerReview";
-import { completedDay, dailyPlan, multiDay, openingPlan, overdue, taskDay, visibleOn } from "./taskSchedule";
+import { completedDay, dailyPlan, multiDay, openingPlan, overdue, overdueSince, taskDay, visibleOn, type OverdueRange } from "./taskSchedule";
 import { buildRepeatSeriesTasks, extendRepeats, reschedule, seriesFrom, seriesId } from "./repeatSchedule";
 import { creditedTasks, guardRun } from "./timerCare";
 import { LearningReview } from "./LearningReview";
@@ -203,6 +203,7 @@ function App() {
   const [selectedTaskDate, setSelectedTaskDate] = useState(today());
   const [hideCompletedTasks, setHideCompletedTasks] = useState(false);
   const [onlyOverdue, setOnlyOverdue] = useState(false);
+  const [overdueRange,setOverdueRange]=useState<OverdueRange>("7");
   const [taskSubjectFilter, setTaskSubjectFilter] = useState("全部学科");
   const [taskTypeFilter, setTaskTypeFilter] = useState("全部类别");
   const [taskStatusFilter, setTaskStatusFilter] = useState("全部状态");
@@ -502,8 +503,14 @@ function App() {
 
   const verifiedTasks = useMemo(() => creditedTasks(state.tasks), [state.tasks]);
   const verifiedById = useMemo(()=>new Map(verifiedTasks.map(t=>[t.id,t])),[verifiedTasks]);
+  const recentSince=overdueSince(currentDate,"7");
+  const since=overdueSince(currentDate,overdueRange);
   const lateGoals=planner.goals.filter(g=>!g.archived && g.end<currentDate && !finished(planner,g));
-  const overdueCount=state.tasks.filter(t=>overdue(t,currentDate)).length+lateGoals.length;
+  const overdueCount=state.tasks.filter(t=>overdue(t,currentDate,recentSince)).length+lateGoals.filter(g=>g.end>=recentSince).length;
+  const filteredGoals=lateGoals.filter(g=>g.end>=since &&
+    (taskSubjectFilter==="全部学科" || g.category===taskSubjectFilter) &&
+    (taskTypeFilter==="全部类别" || g.assignmentType===taskTypeFilter) &&
+    (taskStatusFilter==="全部状态" || taskStatusFilter==="expired"));
   const todayTasks = state.tasks.filter(t => countsAsTask(t) && visibleOn(t, currentDate));
   const outstanding = sortTasks(todayTasks.filter((task) => task.status !== "completed"), "status", state.subjects);
   const study = useStudyController({
@@ -519,7 +526,7 @@ function App() {
   const filteredTasks = sortTasks(
     state.tasks.filter(
       (task) =>
-        countsAsTask(task) && (onlyOverdue ? overdue(task,currentDate) : visibleOn(task,selectedTaskDate)) &&
+        countsAsTask(task) && (onlyOverdue ? overdue(task,currentDate,since) : visibleOn(task,selectedTaskDate)) &&
         (!hideCompletedTasks || task.status !== "completed") &&
         (taskSubjectFilter === "全部学科" || task.category === taskSubjectFilter) &&
         (taskTypeFilter === "全部类别" || task.assignmentType === taskTypeFilter) &&
@@ -600,6 +607,7 @@ function App() {
 
   const resetTaskFilters = () => {
     setOnlyOverdue(false);
+    setOverdueRange("7");
     setHideCompletedTasks(false);
     setTaskStatusFilter("全部状态");
     setTaskSubjectFilter("全部学科");
@@ -1097,7 +1105,7 @@ function App() {
     <TimerReview tasks={state.tasks} today={currentDate} onFix={onFix} />
     {!!overdueCount && <button className="overdue-link" onClick={()=>{
       showPlans(); setOnlyOverdue(true);
-    }}><Clock size={20}/>逾期未完成 · {overdueCount} 项<span>查看清单</span></button>}
+    }}><Clock size={20}/>近 7 天逾期 · {overdueCount} 项<span>查看清单</span></button>}
     <div className="home-motivation">
       <div className="buddy-stack">
         <Companion profile={state.settings.companion} today={currentDate} disabled={syncFailed} onSave={onCompanion}/>
@@ -1323,7 +1331,13 @@ function App() {
                   <button className="secondary-button" onClick={() => {setOnlyOverdue(false);setSelectedTaskDate(today());}}>今天</button>
                   <button className={onlyOverdue?"primary-button":"secondary-button"} aria-pressed={onlyOverdue} onClick={()=>{
                     resetTaskFilters();setOnlyOverdue(!onlyOverdue);
-                  }}>逾期未完成 {overdueCount}</button>
+                  }}>{onlyOverdue || !overdueCount ? "逾期查询" : "近 7 天逾期 "+overdueCount}</button>
+                  {onlyOverdue && <select className="input" aria-label="逾期范围" value={overdueRange}
+                    onChange={e=>setOverdueRange(e.target.value as OverdueRange)}>
+                    <option value="7">近 7 天</option>
+                    <option value="30">近 30 天</option>
+                    <option value="all">全部历史</option>
+                  </select>}
                   <button className={hideCompletedTasks ? "primary-button" : "secondary-button"} aria-pressed={hideCompletedTasks} onClick={() => {
                     if (!hideCompletedTasks && taskStatusFilter === "completed") setTaskStatusFilter("全部状态");
                     setHideCompletedTasks(!hideCompletedTasks);
@@ -1339,7 +1353,7 @@ function App() {
                   ))}
                 </div>
                 <details className="plan-filters">
-                  <summary>{onlyOverdue ? "全部日期 · 逾期未完成 " + (filteredTasks.length+lateGoals.length) + " 项" : "筛选和排序 · 当前已完成 " + selectedDateCompleted + " / " + filteredTasks.length + " 项"}</summary>
+                  <summary>{onlyOverdue ? "筛选和排序 · 逾期未完成 " + (filteredTasks.length+filteredGoals.length) + " 项" : "筛选和排序 · 当前已完成 " + selectedDateCompleted + " / " + filteredTasks.length + " 项"}</summary>
                 <div className="mt-3 grid gap-3 md:grid-cols-4">
                   <select className="input" value={taskSubjectFilter} onChange={(event) => setTaskSubjectFilter(event.target.value)}>
                     <option>全部学科</option>
@@ -1377,7 +1391,7 @@ function App() {
               </section>
               <div className="grid gap-4">
                 {!onlyOverdue && <TotalHistory tasks={state.tasks} date={selectedTaskDate} study={study} onRemove={userRole === "parent" ? requestDeleteTask : undefined} />}
-                {onlyOverdue && lateGoals.map(g=><button key={g.id} className="overdue-link" onClick={()=>setLongView(true)}>
+                {onlyOverdue && filteredGoals.map(g=><button key={g.id} className="overdue-link" onClick={()=>setLongView(true)}>
                   长期作业 · {g.title} · 截止 {g.end}<span>查看进度</span>
                 </button>)}
                 {filteredTasks.map((task) => {
@@ -1450,7 +1464,7 @@ function App() {
                     </div>
                   </article>
                 );})}
-                {filteredTasks.length === 0 && !(onlyOverdue && lateGoals.length) && <EmptyText text={onlyOverdue?"没有符合条件的逾期作业。":"这一天没有需要显示的作业。"} />}
+                {filteredTasks.length === 0 && !(onlyOverdue && filteredGoals.length) && <EmptyText text={onlyOverdue?"没有符合条件的逾期作业。":"这一天没有需要显示的作业。"} />}
               </div>
               </>}
             </div>

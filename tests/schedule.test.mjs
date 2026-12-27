@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { taskDay, dailyPlan, overdue, visibleOn } from "../src/taskSchedule.ts";
+import { taskDay, dailyPlan, overdue, overdueSince, visibleOn } from "../src/taskSchedule.ts";
 import { buildRepeatSeriesTasks, reschedule, extendRepeats } from "../src/repeatSchedule.ts";
 import { guardRun, recordedRuns, correctRun, creditedTasks, reminderStamp } from "../src/timerCare.ts";
 import { closeRun } from "../src/studyLogic.ts";
@@ -133,6 +133,31 @@ test("legacy manually pruned schedules stay stopped, including future tombstoned
   const open=buildRepeatSeriesTasks({...daily,endDate:undefined},a);
   assert.deepEqual(extendRepeats(open.slice(0,3),new Set(),shiftDay(a,45)),[]);
   assert.deepEqual(extendRepeats(open.slice(0,10),new Set(open.slice(10).map(t=>t.id)),a),[]);
+});
+
+test("a full summer schedule must not restart after months of inactivity",()=>{
+  for (const rule of [{repeatType:"daily"},{repeatType:"weekly",repeatDays:[1,3,5]}]) {
+    const batch=buildRepeatSeriesTasks({...daily,...rule,startDate:b,endDate:undefined},b);
+    const last=batch.at(-1).startDate;
+    assert.ok(last>shiftDay(b,77));
+    assert.ok(extendRepeats(batch,new Set(),last).length>0);
+    for (const status of ["expired","completed","pending"]) {
+      const history=batch.map(t=>({...t,status}));
+      assert.deepEqual(extendRepeats(history,new Set(),"2026-12-28"),[]);
+    }
+  }
+});
+
+test("overdue reminders use the last seven past due dates, preserving all history",()=>{
+  const today="2027-01-03";
+  const dates=[-90,-31,-30,-8,-7,-1,0,1];
+  const tasks=dates.map(n=>({...task,endDate:shiftDay(today,n)}));
+  const inRange=range=>tasks.filter(t=>overdue(t,today,overdueSince(today,range)));
+  assert.deepEqual(inRange("7"),tasks.slice(4,6));
+  assert.deepEqual(inRange("30"),tasks.slice(2,6));
+  assert.deepEqual(inRange("all"),tasks.slice(0,6));
+  assert.equal(overdue({...tasks[5],status:"completed"},today,overdueSince(today,"all")),false);
+  assert.equal(overdue({...tasks[5],repeatType:"weekly"},today,overdueSince(today,"7")),false);
 });
 
 test("an acknowledged reminder postpones the guard, but not beyond midnight",()=>{

@@ -1,6 +1,7 @@
 import { countsAsTask } from "./studyData.ts";
 import { localDay, studyMinutesOn } from "./studyLogic.ts";
 import { getTaskDueDate, savedTime } from "./taskLogic.ts";
+import { shiftDay } from "./reviewLogic.ts";
 import type { Task } from "./types";
 
 export function completedDay(task: Task) {
@@ -12,8 +13,15 @@ export function multiDay(task: Task) {
   return task.repeatType === "none" && getTaskDueDate(task) > task.startDate;
 }
 
-export function overdue(task: Task, today: string) {
-  return !task.id?.startsWith("long:") && countsAsTask(task) && task.status !== "completed" && getTaskDueDate(task) < today;
+export type OverdueRange = "7" | "30" | "all";
+
+export function overdueSince(today: string, range: OverdueRange) {
+  return range==="all" ? "" : shiftDay(today,-Number(range));
+}
+
+export function overdue(task: Task, today: string, since="") {
+  const due=getTaskDueDate(task);
+  return !task.id?.startsWith("long:") && countsAsTask(task) && task.status !== "completed" && due>=since && due<today;
 }
 
 export function visibleOn(task: Task, day: string) {

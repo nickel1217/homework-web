@@ -45,26 +45,24 @@ export function buildRepeatSeriesTasks(task: Task, today = localDay(Date.now()))
 // the tail of open schedules; never refill a gap left by an individual edit.
 export function extendRepeats(tasks: Task[], deleted: Set<string>, today: string) {
   const tails = new Map<string, Task>();
-  const firstDays = new Map<string,string>();
   const ids = new Set(tasks.map(t => t.id));
   for (const t of tasks) {
     if (deleted.has(t.id) || (t.repeatType==="none" && !t.id.startsWith("repeat:"))) continue;
     const key = seriesId(t);
-    if (!firstDays.has(key) || firstDays.get(key)! > t.startDate) firstDays.set(key,t.startDate);
     if (!tails.has(key) || tails.get(key)!.startDate < t.startDate) tails.set(key, t);
   }
   const creates: Task[] = [];
   for (const [key, tail] of tails) {
     if (tail.repeatType==="none" || tail.endDate || deleted.has("stop:" + key)) continue;
-    // Old, manually shortened series may have no tombstones. Do not restart
-    // them just because a few historical occurrences have survived.
-    if (tail.startDate < today && shiftDay(firstDays.get(key)!,77)>tail.startDate) continue;
+    // Historical rows are not authority to restart a series. Even a full
+    // 90-day batch can be the last remaining record of an old schedule.
+    if (tail.startDate < today) continue;
     // A legacy series deleted from the middle has an entire tombstoned tail.
     const start = shiftDay(tail.startDate, 1);
     const nextDates = dates({...tail, endDate:shiftDay(start, 27)}, today, start);
     if (nextDates.length && nextDates.every(day => deleted.has(instanceId(tail, day)))) continue;
     if (tail.startDate >= shiftDay(today, 90)) continue;
-    for (const day of dates({...tail, endDate:shiftDay(today, 90)}, today, start < today ? today : start)) {
+    for (const day of dates({...tail, endDate:shiftDay(today, 90)}, today, start)) {
       const id = instanceId(tail, day);
       if (!ids.has(id) && !deleted.has(id)) creates.push(occurrence(tail, day, id));
     }
