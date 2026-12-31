@@ -230,6 +230,57 @@ const report = {
   })),
 };
 
+test("one paired device can authorize AI and family usage without exposing pairing credentials to chat or stored rules", async t => {
+  const { store, fetch } = setup(t);
+  const deviceToken = "be".repeat(32);
+  const home = await saveBuddy("tablet", defaultBuddy, "", signal, deviceToken);
+  const [, enable] = fetch.mock.calls.at(-1).arguments;
+  assert.deepEqual(Object.fromEntries(enable.headers), {
+    "content-type": "application/json", "x-buddy-token": home.token, "x-device-token": deviceToken,
+  });
+  assert.deepEqual(JSON.parse(enable.body), { action: "enable", rules: defaultBuddy });
+  assert.equal(store.get(buddyKey("tablet")).includes(deviceToken), false);
+  for (const config of [undefined, home]) {
+    fetch.mock.mockImplementationOnce(async () => Response.json({ok:true, ...report, scope:"all"}));
+    assert.deepEqual(await fetchBuddyUsage(config, "", signal, deviceToken), { ...report, scope: "all" });
+    const [, usage] = fetch.mock.calls.at(-1).arguments;
+    assert.deepEqual(JSON.parse(usage.body), { action: "usage", scope: "all" });
+    assert.deepEqual(Object.fromEntries(usage.headers), {
+      "content-type": "application/json", "x-device-token": deviceToken,
+    });
+  }
+  for (const draft of [false, true]) {
+    fetch.mock.mockImplementationOnce(async () => Response.json(reply));
+    await askBuddy(home, "fox", context, "请帮忙", [], signal, revision, draft);
+    const [, chat] = fetch.mock.calls.at(-1).arguments;
+    assert.equal(chat.headers.has("x-device-token"), false);
+    assert.equal(chat.body.includes(deviceToken), false);
+  }
+  await disableBuddy("tablet", home, signal);
+  assert.equal(fetch.mock.calls.at(-1).arguments[1].headers.has("x-device-token"), false);
+});
+
+test("manual authorization wins, and invalid or revoked pairings never silently grant AI access", async t => {
+  const { fetch } = setup(t);
+  const deviceToken = "be".repeat(32);
+  for (const invalid of [deviceToken.toUpperCase(), "bad", [deviceToken]]) {
+    await assert.rejects(saveBuddy("tablet", defaultBuddy, "", signal, invalid));
+    await assert.rejects(fetchBuddyUsage(sample, "", signal, invalid));
+  }
+  await assert.rejects(saveBuddy("tablet", defaultBuddy, "sk-" + code, signal, deviceToken));
+  assert.equal(fetch.mock.callCount(), 0);
+  fetch.mock.mockImplementationOnce(async () => Response.json({code:"unauthorized"}, {status:401}));
+  await assert.rejects(saveBuddy("tablet", defaultBuddy, "", signal, deviceToken), /重新配对/);
+  assert.equal(loadBuddy("tablet"), undefined);
+  await saveBuddy("tablet", defaultBuddy, code, signal, deviceToken);
+  fetch.mock.mockImplementationOnce(async () => Response.json({ok:true, ...report, scope:"all"}));
+  await fetchBuddyUsage(sample, code, signal, deviceToken);
+  for (const call of fetch.mock.calls.slice(-2)) {
+    assert.equal(call.arguments[1].headers.get("X-OCR-Code"), code);
+    assert.equal(call.arguments[1].headers.has("X-Device-Token"), false);
+  }
+});
+
 test("usage queries isolate device and all-device auth and discard any non-usage fields", async t => {
   const { store, fetch } = setup(t);
   for (const [config, access, scope] of [

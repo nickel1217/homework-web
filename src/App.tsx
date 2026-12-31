@@ -63,7 +63,9 @@ import { Welcome } from "./Welcome";
 import { parseBackup } from "./backup";
 import { elapsedSeconds, formatClock, getTaskDueDate, getTaskElapsedMinutes, toEditableTaskPatch } from "./taskLogic";
 import "./workspace.css";
-import { loadOcrPreferences, type OcrDraftTask } from "./ocr";
+import { loadOcrPreferences, ocrStorageKey, type OcrDraftTask } from "./ocr";
+import { DeviceDialog, type DeviceAction } from "./DeviceDialog";
+import { takePairLink } from "./pairing";
 import { OcrSettings } from "./OcrSettings";
 import { ExamPage } from "./ExamPage";
 import { BuddySettings } from "./BuddySettings";
@@ -221,10 +223,21 @@ function App() {
   const [statsDate, setStatsDate] = useState(today());
   const [statsRange, setStatsRange] = useState<"day" | "week" | "month">("week");
   const [ocrConfig, setOcrConfig] = useState(() => loadOcrPreferences(familyCode));
+  const [deviceAction,setDeviceAction] = useState<DeviceAction>();
+  useEffect(()=>{
+    function receive() {
+      const ticket=takePairLink();
+      if (ticket) setDeviceAction({type:"redeem",ticket});
+    }
+    receive();
+    window.addEventListener("hashchange",receive);
+    return ()=>window.removeEventListener("hashchange",receive);
+  },[]);
   const [buddy, setBuddy] = useState(() => loadBuddy(familyCode));
   useEffect(()=>{
     const refresh=(event:StorageEvent)=>{
       if (event.key===null || event.key===buddyKey(familyCode)) setBuddy(loadBuddy(familyCode));
+      if (event.key===null || event.key===ocrStorageKey(familyCode)) setOcrConfig(loadOcrPreferences(familyCode));
     };
     window.addEventListener("storage",refresh);
     return ()=>window.removeEventListener("storage",refresh);
@@ -695,6 +708,7 @@ function App() {
   };
 
   const switchRole = () => {
+    setDeviceAction(undefined);
     localStorage.removeItem(userRoleKey);
     setImportDate(null);
     study.close();
@@ -1007,9 +1021,19 @@ function App() {
     );
   }
 
+  const deviceDialog = deviceAction && (userRole==="parent" || deviceAction.type==="redeem") &&
+    <DeviceDialog action={deviceAction} family={familyCode} config={ocrConfig} buddy={buddy}
+      offline={syncFailed} isParent={userRole==="parent"}
+      verify={value=>value.trim()===(state.settings?.parentPassword || "admin")}
+      onSave={setOcrConfig} onDisable={()=>setBuddy(undefined)} onClose={()=>setDeviceAction(undefined)}
+      onAI={()=>{
+        setDeviceAction(undefined);
+        setActiveTab("settings");
+        requestAnimationFrame(()=>document.getElementById("ai-settings")?.scrollIntoView({block:"start"}));
+      }}/>;
   const themes = <ThemePicker compact value={theme} onChange={setTheme} />;
   if (!userRole) {
-    return <Welcome themes={themes} onStudent={enterAsStudent} onParent={enterAsParent} isDefaultPassword={(state.settings.parentPassword || "admin") === "admin"} />;
+    return <><Welcome themes={themes} onStudent={enterAsStudent} onParent={enterAsParent} isDefaultPassword={(state.settings.parentPassword || "admin") === "admin"} />{deviceDialog}</>;
   }
 
 
@@ -1046,10 +1070,11 @@ function App() {
     setActiveTab("settings");
     requestAnimationFrame(()=>document.getElementById("buddy-settings")?.scrollIntoView({block:"start"}));
   };
-  const aiUsage={config:buddy,code:ocrConfig.accessCode};
+  const aiUsage={config:buddy,code:ocrConfig.accessCode,deviceToken:ocrConfig.deviceToken};
 
   return (
     <main className="app-shell min-h-screen text-slate-900" data-theme={theme}>
+      {deviceDialog}
       {!restoring && <BadgeCelebration wall={wall} hidden={!!(study.focus || study.sheetOpen || importDate || taskToDelete || repeatTaskAction)}
         onVisit={() => visitBadges("earned")} />}
       {notice && <button role="status" className="app-notice" onClick={() => setNotice("")}>{notice}<X size={16} /></button>}
@@ -1579,9 +1604,13 @@ function App() {
             </div>
           )}
 
-          {activeTab === "settings" && (
+          {activeTab === "settings" && userRole==="parent" && (
             <div className="space-y-5">
               <Header title="设置与备份" subtitle="学习数据保存在 Supabase，JSON 备份可用于额外保险。" />
+              <nav className="device-links" aria-label="设置快捷入口">
+                <a href="#photo-settings">拍照识别与设备配对</a>
+                <a href="#ai-settings">AI 伙伴</a>
+              </nav>
               <Panel title="页面主题">
                 <p className="mb-4 font-bold text-slate-600">选择一种喜欢的成长星球外观。主题只保存在当前设备，不会影响学习数据。</p>
                 <ThemePicker expanded value={theme} onChange={setTheme} />
@@ -1666,13 +1695,18 @@ function App() {
               </Panel>
               {userRole==="parent" && <div id="buddy-settings" className="scroll-mt-24 space-y-5">
                 <BuddyUsage {...aiUsage}/>
-                <Panel title="AI 伙伴">
-                  <BuddySettings family={familyCode} current={buddy} savedCode={ocrConfig.accessCode} onChange={setBuddy}/>
-                </Panel>
+                <div id="ai-settings" className="scroll-mt-20">
+                  <Panel title="AI 伙伴">
+                    <BuddySettings family={familyCode} current={buddy} savedCode={ocrConfig.accessCode}
+                      deviceToken={ocrConfig.deviceToken} onChange={setBuddy}/>
+                  </Panel>
+                </div>
               </div>}
-              <Panel title="拍照识别">
-                <OcrSettings familyCode={familyCode} current={ocrConfig} onSave={setOcrConfig} />
-              </Panel>
+              <div id="photo-settings" className="scroll-mt-20">
+                <Panel title="拍照识别">
+                  <OcrSettings familyCode={familyCode} current={ocrConfig} onSave={setOcrConfig} manage={setDeviceAction}/>
+                </Panel>
+              </div>
             </div>
           )}
           </>}

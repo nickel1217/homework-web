@@ -99,7 +99,7 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
   const flagged = preview.filter((row) => row.draft.review).length;
   const incomplete = preview.some((row) => !row.draft.title.trim() || !row.valid);
   const busy = reading || saving;
-  const needsCode = mode !== "baidu" && !config.accessCode.trim();
+  const needsCode = mode !== "baidu" && !config.accessCode.trim() && !config.deviceToken;
   const canSave = preview.length > 0 && !busy && !text.trim() && !incomplete
     && (!duplicates || allowDuplicates) && (!flagged || reviewed);
 
@@ -155,7 +155,7 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
     if (!image || busy || request.current) return;
     setStatus("");
     if (needsCode) {
-      setError("这张图还没发送。请先设置家庭识别码或选择百度，再粘贴截图。");
+      setError("这张图还没发送。请家长先授权这台设备，或选择百度，再粘贴截图。");
       return;
     }
     if (image.type && !image.type.startsWith("image/")) {
@@ -234,7 +234,7 @@ export function HomeworkImport({ date, subjects, history, config, onSave, onClos
         </div>
         {needsCode && (
           <div className="import-warning import-setup">
-            <span>请家长在「设置 → 拍照识别」填写家庭识别码。也可以先用百度，或粘贴文字。</span>
+            <span>请家长在「设置 → 拍照识别」授权这台设备。也可以先用百度，或粘贴文字。</span>
             <button disabled={busy} onClick={() => selectMode("baidu")}>改用百度</button>
           </div>
         )}

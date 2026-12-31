@@ -17,23 +17,29 @@ export type BaiduOcrConfig =
 export const DEFAULT_OCR_PROXY_URL = "https://ufxmtxyziymozszkoajw.supabase.co/functions/v1/baidu-ocr";
 
 export type OcrMode = "deepseek" | "baidu" | "dual";
-export type OcrPreferences = { mode: OcrMode; accessCode: string; proxyUrl: string };
+export type OcrPreferences = { mode: OcrMode; accessCode: string; proxyUrl: string; deviceToken?: string };
 export const ocrLabels: Record<OcrMode, string> = { deepseek: "DeepSeek", baidu: "百度", dual: "双引擎" };
 export const AI_OCR_URL = "https://ufxmtxyziymozszkoajw.supabase.co/functions/v1/homework-ocr";
 
 export class OcrError extends Error {}
 
 const oldStorageKey = "homework-web-local-ocr";
-const settingsKey = (family: string) => oldStorageKey + ":" + family;
+export const ocrStorageKey = (family: string) => oldStorageKey + ":" + family;
+
+export function validDeviceToken(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
 
 export function loadOcrPreferences(family: string): OcrPreferences {
   const defaults: OcrPreferences = { mode: "deepseek", accessCode: "", proxyUrl: DEFAULT_OCR_PROXY_URL };
   try {
-    const saved = localStorage.getItem(settingsKey(family));
+    const saved = localStorage.getItem(ocrStorageKey(family));
     const data = JSON.parse(saved ?? localStorage.getItem(oldStorageKey) ?? "{}");
+    const accessCode = saved && typeof data.accessCode === "string" && validAccessCode(data.accessCode) ? data.accessCode : "";
     return {
       mode: saved && (data.mode === "baidu" || data.mode === "dual") ? data.mode : "deepseek",
-      accessCode: saved && typeof data.accessCode === "string" && validAccessCode(data.accessCode) ? data.accessCode : "",
+      accessCode,
+      ...(saved && !accessCode && validDeviceToken(data.deviceToken) ? {deviceToken: data.deviceToken} : {}),
       proxyUrl: typeof data.proxyUrl === "string" && data.proxyUrl.trim() ? data.proxyUrl.trim() : DEFAULT_OCR_PROXY_URL,
     };
   } catch {
@@ -60,16 +66,30 @@ function baiduProxy(value: string) {
   throw new OcrError("请在家长设置中填写有效的 HTTPS 百度代理地址。");
 }
 
-export function saveOcrPreferences(family: string, draft: OcrPreferences) {
-  const config = { mode: draft.mode, accessCode: draft.accessCode.trim(), proxyUrl: draft.proxyUrl.trim() || DEFAULT_OCR_PROXY_URL };
-  if (config.accessCode || config.mode !== "baidu") requireCode(config.accessCode);
-  if (config.mode === "baidu") baiduProxy(config.proxyUrl);
+function persistPreferences(family: string, config: OcrPreferences) {
   try {
-    localStorage.setItem(settingsKey(family), JSON.stringify(config));
+    localStorage.setItem(ocrStorageKey(family), JSON.stringify(config));
   } catch {
     throw new OcrError("浏览器无法保存本机设置，请检查存储空间或隐私设置。");
   }
   return config;
+}
+
+export function saveOcrPreferences(family: string, draft: OcrPreferences) {
+  const config: OcrPreferences = { mode: draft.mode, accessCode: draft.accessCode.trim(), proxyUrl: draft.proxyUrl.trim() || DEFAULT_OCR_PROXY_URL };
+  if (!config.accessCode && draft.deviceToken !== undefined) {
+    if (!validDeviceToken(draft.deviceToken)) throw new OcrError("设备授权无效，请重新配对。");
+    config.deviceToken = draft.deviceToken;
+  } else if (config.accessCode || config.mode !== "baidu") requireCode(config.accessCode);
+  if (config.mode === "baidu") baiduProxy(config.proxyUrl);
+  return persistPreferences(family, config);
+}
+
+export function clearDeviceAuthorization(family: string) {
+  const config = loadOcrPreferences(family);
+  if (!config.deviceToken) return config;
+  delete config.deviceToken;
+  return persistPreferences(family, config);
 }
 
 // The original stays on this device for review. Re-encoding removes camera
@@ -123,19 +143,26 @@ const errors: Record<string, string> = {
   forbidden: "此网站没有调用识别服务的权限。",
 };
 
-// Never send the access code to a user-provided Baidu proxy, even on redirects.
-async function requestAI(mode: Exclude<OcrMode, "baidu">, code: string, image?: File, signal?: AbortSignal) {
+function aiHeaders(config: OcrPreferences): Record<string, string> {
+  const code = config.accessCode.trim();
+  if (!code && validDeviceToken(config.deviceToken)) return { "X-Device-Token": config.deviceToken };
   requireCode(code);
+  return { "X-OCR-Code": code };
+}
+
+// Neither credential may reach a user-provided Baidu proxy, even on redirects.
+async function requestAI(mode: Exclude<OcrMode, "baidu">, headers: Record<string, string>, image?: File, signal?: AbortSignal) {
   const body = new FormData();
   body.set("mode", mode);
   if (image) body.set("image", image);
   else body.set("check", "1");
   const response = await fetch(AI_OCR_URL, {
-    method: "POST", redirect: "error", credentials: "omit", headers: { "X-OCR-Code": code }, body, signal,
+    method: "POST", redirect: "error", credentials: "omit", headers, body, signal,
   });
   if (response.status === 404) throw new OcrError("尚未部署 homework-ocr 云函数，请家长查看设置。");
   const data = await response.json().catch(() => null);
   if (!response.ok || data?.error) {
+    if (headers["X-Device-Token"] && data?.code === "unauthorized") throw new OcrError("设备授权已失效，请家长重新配对。");
     if (typeof data?.code === "string" && Object.hasOwn(errors, data.code)) throw new OcrError(errors[data.code]);
     if (response.status === 401) throw new OcrError("请检查家庭识别码和 homework-ocr 的 JWT 设置。");
     throw new OcrError("识别服务暂时不可用，请稍后再试。");
@@ -150,9 +177,11 @@ export async function checkOcr(config: OcrPreferences, signal: AbortSignal) {
     if (!response.ok) throw new OcrError("百度识别代理暂时不可用。");
     return "百度代理可访问。此检查不上传照片，也不验证百度密钥。";
   }
-  const result = await requestAI(config.mode, config.accessCode.trim(), undefined, signal);
+  const headers = aiHeaders(config);
+  const result = await requestAI(config.mode, headers, undefined, signal);
   if (result.ready !== true) throw new OcrError("识别服务尚未就绪。");
-  return ocrLabels[config.mode] + " 的识别码已通过，云端已设置密钥。未调用付费接口，请拍一张作业试试。";
+  const method = headers["X-Device-Token"] ? "设备授权" : "识别码";
+  return ocrLabels[config.mode] + " 的" + method + "已通过，云端已设置密钥。未调用付费接口，请拍一张作业试试。";
 }
 
 type OcrResult = { tasks: OcrDraftTask[]; referenceText?: string };
@@ -160,7 +189,7 @@ type OcrResult = { tasks: OcrDraftTask[]; referenceText?: string };
 export async function recognizeHomework(
   file: File, mode: OcrMode, config: OcrPreferences, subjectNames: string[], signal?: AbortSignal,
 ): Promise<OcrResult> {
-  if (mode !== "baidu") requireCode(config.accessCode);
+  const headers = mode !== "baidu" ? aiHeaders(config) : undefined;
   const image = await preparePhoto(file, signal);
   signal?.throwIfAborted();
   if (mode === "baidu") {
@@ -168,7 +197,7 @@ export async function recognizeHomework(
     const tasks = await recognizeHomeworkWithBaidu(image, { mode: "proxy", proxyUrl }, subjectNames, signal);
     return { tasks };
   }
-  const result = await requestAI(mode, config.accessCode, image, signal);
+  const result = await requestAI(mode, headers!, image, signal);
   const referenceText = mode === "dual" ? result.referenceText : undefined;
   if (!Array.isArray(result.tasks) || result.tasks.length > 40 ||
       (mode === "dual" && (typeof referenceText !== "string" || !referenceText.trim() || referenceText.length > 6000))) {

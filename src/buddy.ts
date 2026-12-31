@@ -54,17 +54,27 @@ const errors:Record<string,string> = {
   invalid:"问题有点长或格式不对，试着换句话问吧。",
   timeout:"等得有点久了，待会儿再试吧。",
 };
-async function request(token:string, body:object, signal:AbortSignal, code?:string) {
+function checkParentAuth(code:string,deviceToken?:string) {
+  if (code) {
+    if (!/^[!-~]{16,128}$/.test(code) || /^sk[-_]/i.test(code)) throw new Error("请使用拍照识别的家庭识别码，不要输入 API Key。");
+  } else if (typeof deviceToken!=="string" || !tokenPattern.test(deviceToken)) {
+    throw new Error("请先配对设备或使用拍照识别的家庭识别码。");
+  }
+}
+
+async function request(token:string, body:object, signal:AbortSignal, code?:string,deviceToken?:string) {
   const timeout=AbortSignal.timeout(28000);
   const failed="暂时连不上 AI 伙伴，请稍后再试。";
   try {
     const headers=new Headers({"Content-Type":"application/json"});
     if (token) headers.set("X-Buddy-Token",token);
     if (code) headers.set("X-OCR-Code",code);
+    else if (deviceToken) headers.set("X-Device-Token",deviceToken);
     const result=await fetch(endpoint,{method:"POST",headers,body:JSON.stringify(body),
       credentials:"omit",redirect:"error",cache:"no-store",signal:AbortSignal.any([signal,timeout])});
     const data=await result.json();
     if (!result.ok) {
+      if (!code && deviceToken && data?.code==="unauthorized") throw new BuddyError("设备授权已失效，请重新配对。");
       const message=typeof data?.code==="string" && Object.hasOwn(errors,data.code) ? errors[data.code] : failed;
       throw new BuddyError(message);
     }
@@ -76,14 +86,15 @@ async function request(token:string, body:object, signal:AbortSignal, code?:stri
 }
 class BuddyError extends Error {}
 
-export async function saveBuddy(family:string, rules:BuddyRules, code:string, signal:AbortSignal) {
-  if (!/^[!-~]{16,128}$/.test(code) || /^sk[-_]/i.test(code)) throw new Error("请使用拍照识别的家庭识别码，不要输入 API Key。");
+export async function saveBuddy(family:string, rules:BuddyRules, code:string, signal:AbortSignal,deviceToken?:string) {
+  code=code.trim();
+  checkParentAuth(code,deviceToken);
   const token=loadBuddy(family)?.token ?? Array.from(crypto.getRandomValues(new Uint8Array(32)),
     b=>b.toString(16).padStart(2,"0")).join("");
   const {daily,minutes,tutor,fun}=rules;
   const config={daily,minutes,tutor,fun,token};
   if (!isValid(config)) throw new Error("请检查所选的限制。");
-  const data=await request(token,{action:"enable",rules:{daily,minutes,tutor,fun}},signal,code);
+  const data=await request(token,{action:"enable",rules:{daily,minutes,tutor,fun}},signal,code,deviceToken);
   if (data?.ok!==true) throw new Error("没有收到设置确认，请重试。");
   try { localStorage.setItem(buddyKey(family),JSON.stringify(config)); }
   catch { throw new Error("本机无法保存设置，请检查浏览器存储空间。"); }
@@ -102,12 +113,12 @@ export type BuddyUsageReport = {
   scope:"device"|"all"; today:UsageCount; month:UsageCount; days:(UsageCount & {date:string})[];
 };
 
-export async function fetchBuddyUsage(config:BuddyConfig|undefined,code:string,signal:AbortSignal):Promise<BuddyUsageReport> {
+export async function fetchBuddyUsage(config:BuddyConfig|undefined,code:string,signal:AbortSignal,deviceToken?:string):Promise<BuddyUsageReport> {
   code=code.trim();
-  if (code && (!/^[!-~]{16,128}$/.test(code) || /^sk[-_]/i.test(code))) throw new Error("请填写家庭识别码，不要使用 API Key。");
-  if (!code && (!config || !isValid(config))) throw new Error("请用家庭识别码查看全部设备的用量。");
-  const scope=code?"all":"device";
-  const report=await request(code?"":config!.token,{action:"usage",scope},signal,code);
+  const scope=code || deviceToken ? "all" : "device";
+  if (scope==="all") checkParentAuth(code,deviceToken);
+  else if (!config || !isValid(config)) throw new Error("请配对设备或用家庭识别码查看全部设备的用量。");
+  const report=await request(scope==="all"?"":config!.token,{action:"usage",scope},signal,code,deviceToken);
   const valid=(row:UsageCount)=>row && [row.calls,row.input,row.output,row.unknown].every(n=>Number.isSafeInteger(n)&&n>=0)
     && row.unknown<=row.calls;
   if (report?.ok!==true || report.scope!==scope || !valid(report.today) || !valid(report.month) ||

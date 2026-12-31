@@ -1,8 +1,7 @@
 import { draftBlock, draftMessages, parseDrafts } from "./drafts.ts";
 import { messagesFor, parseInput, preflight, safeReply, type BuddyInput, type BuddyRules } from "./policy.ts";
+import { accessCode, allowedOrigin, authorized, readJson, type Env } from "../_shared/device.ts";
 
-type Env = (name: string) => string | undefined;
-const allowedOrigin = (s: string) => s === "https://nickel1217.github.io" || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(s);
 const tokenPattern = /^[0-9a-f]{64}$/;
 const uuid=/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const dailyLimits = [5,10,20,30,50,80,100,150,200];
@@ -13,19 +12,6 @@ function rules(value: unknown): BuddyRules | null {
   const { tutor, fun } = value as BuddyRules;
   if (!["off", "hint", "step", "explain"].includes(tutor) || typeof fun !== "boolean") return null;
   return {tutor, fun};
-}
-
-async function readJson(message: Request | Response, maxBytes: number) {
-  if (!message.body || Number(message.headers.get("content-length")) > maxBytes) return null;
-  let size = 0;
-  const bytes = message.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      size += chunk.byteLength;
-      if (size > maxBytes) controller.error(new Error("oversized"));
-      else controller.enqueue(chunk);
-    },
-  }));
-  return new Response(bytes).json().catch(()=>null);
 }
 
 function usageCounts(row:Record<string,number>) {
@@ -94,7 +80,7 @@ export async function handle(request: Request, env: Env, fetcher: typeof fetch =
   const origin = request.headers.get("origin") || "";
   const headers = new Headers({
     "Cache-Control":"no-store","Vary":"Origin",
-    "Access-Control-Allow-Headers":"content-type,x-ocr-code,x-buddy-token",
+    "Access-Control-Allow-Headers":"content-type,x-ocr-code,x-device-token,x-buddy-token",
     "Access-Control-Allow-Methods":"POST, OPTIONS",
   });
   if (allowedOrigin(origin)) headers.set("Access-Control-Allow-Origin",origin);
@@ -113,9 +99,9 @@ export async function handle(request: Request, env: Env, fetcher: typeof fetch =
     if (!all && !tokenPattern.test(token)) return fail("disabled",401);
     if (!["enable","use","disable","usage","draft"].includes(action)) return fail("invalid");
     if (action==="enable" || all) {
-      const code = env("OCR_ACCESS_CODE");
-      if (!code || !/^[!-~]{16,128}$/.test(code) || /^sk[-_]/i.test(code)) return fail("not_configured",503);
-      if (request.headers.get("x-ocr-code")!==code) return fail("unauthorized",401);
+      const code = accessCode(env);
+      if (!code) return fail("not_configured",503);
+      if (!await authorized(request,env,fetcher,code)) return fail("unauthorized",401);
     }
     const hash=all ? null : await fingerprint(token);
     if (action==="usage") {

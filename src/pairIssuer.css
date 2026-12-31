@@ -1,0 +1,58 @@
+.pair-issuer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+  color: #465673;
+  font-size: .94rem;
+  line-height: 1.6;
+  text-align: center;
+}
+.pair-issuer-qr {
+  justify-self: center;
+  width: min(100%, clamp(208px, 36dvh, 256px));
+  padding: 6px;
+  border: 2px solid var(--theme-soft-strong);
+  border-radius: 22px;
+  background: white;
+  box-shadow: 0 4px 0 var(--theme-soft);
+  forced-color-adjust: none;
+}
+.pair-issuer-qr svg { display: block; width: 100%; height: auto; }
+.pair-issuer-clock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .3rem;
+  color: var(--theme-ink);
+  font-size: .9rem;
+  font-weight: 700;
+}
+.pair-issuer-clock b { font-size: 1.06rem; font-variant-numeric: tabular-nums; }
+.pair-issuer-guide {
+  display: grid;
+  gap: .32rem;
+  background: var(--theme-bg);
+  padding: .8rem 1rem;
+  text-align: left;
+  border-radius: 16px;
+}
+.pair-issuer-guide strong { font-size: 1.04rem; color: var(--theme-ink); }
+.pair-issuer-result {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: .6rem;
+  min-height: 12rem;
+  padding: 1rem;
+}
+.pair-issuer-result svg { color: var(--theme-primary); }
+.pair-issuer-result strong { color: var(--theme-ink); font-size: 1.18rem; }
+.pair-issuer-buttons { display: flex; flex-wrap: wrap; gap: .62rem; }
+.pair-issuer-buttons button { flex: 1 1 auto; padding-inline: .75rem; }
+@media (max-width: 385px) {
+  .pair-issuer-buttons button { padding-inline: .5rem; font-size: .9rem; }
+  .pair-issuer-guide { padding: .66rem .8rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pair-issuer .animate-spin { animation: none; }
+}

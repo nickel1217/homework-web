@@ -1,7 +1,6 @@
-// Standalone Supabase Edge Function. In Dashboard turn off "Verify JWT":
-// this family app has no Supabase login. The separate X-OCR-Code check below
-// is mandatory even if the caller doesn't send an Origin header.
-type Env = (name: string) => string | undefined;
+// The family app has no Supabase login. Always require a valid household
+// code or a paired device, even if the caller doesn't send an Origin header.
+import { accessCode, allowedOrigin as allowed, authorized, type Env } from "../_shared/device.ts";
 type Mode = "deepseek" | "dual";
 type Draft = { title: string; category: string; plannedMinutes?: number; review?: string };
 
@@ -19,10 +18,6 @@ class Failure extends Error {
     this.status = status;
     this.code = code;
   }
-}
-
-function allowed(origin: string) {
-  return origin === "https://nickel1217.github.io" || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
 }
 
 // Bound streamed requests too, without trusting Content-Length or buffering
@@ -179,7 +174,7 @@ export async function handle(request: Request, env: Env, fetcher: typeof fetch =
   const headers = new Headers({
     "Cache-Control": "no-store",
     "Vary": "Origin",
-    "Access-Control-Allow-Headers": "content-type, x-ocr-code, authorization, apikey, x-client-info",
+    "Access-Control-Allow-Headers": "content-type, x-ocr-code, x-device-token, authorization, apikey, x-client-info",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
   });
   if (allowed(origin)) headers.set("Access-Control-Allow-Origin", origin);
@@ -190,11 +185,11 @@ export async function handle(request: Request, env: Env, fetcher: typeof fetch =
     if (request.method === "OPTIONS") return new Response("ok", { headers });
     if (request.method !== "POST") throw new Failure(405, "method_not_allowed", "请使用 POST 请求。");
 
-    const accessCode = env("OCR_ACCESS_CODE");
-    if (!accessCode || !/^[!-~]{16,128}$/.test(accessCode) || /^sk[-_]/i.test(accessCode)) {
+    const code = accessCode(env);
+    if (!code) {
       throw new Failure(503, "not_configured", "请家长在 Supabase 设置独立的 OCR_ACCESS_CODE（16 至 128 位可见英文字符或数字、符号，不能以 sk- 或 sk_ 开头），不要用 API Key。");
     }
-    if (request.headers.get("X-OCR-Code") !== accessCode) throw new Failure(401, "unauthorized", "请家长检查本机的识别访问码。");
+    if (!await authorized(request, env, fetcher, code)) throw new Failure(401, "unauthorized", "请家长检查家庭识别码或重新配对。");
 
     const form = await readForm(request);
     const mode = form.get("mode");
