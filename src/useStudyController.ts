@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { queueNew, queuePatch, type Changes } from "./offline";
+import { pendingWrites, queueNew, queuePatch, type Changes } from "./offline";
 import { creditedTasks, guardRun, reminderStamp, smartReminderMinutes } from "./timerCare";
 import { isTotalSession } from "./studyData";
 import { closeRun, intervalError, localDay, makeSession, reminderDue, runningStart } from "./studyLogic";
@@ -74,7 +74,9 @@ export function useStudyController({ planner, familyCode, tasks, pending, busy, 
       const stopped = guardRun(running,now);
       if (stopped) {
         close();
-        if (navigator.onLine) void load();
+        // A local clock in conflict isn't the clock the server will stop.
+        // Freeze it once in its own queue instead of reloading on every render.
+        if (navigator.onLine && !pendingWrites(familyCode).some(op=>op.after.id===running.id)) void load();
         else void perform(running.id,()=>patch(running,stopped));
         return;
       }

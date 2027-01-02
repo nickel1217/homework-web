@@ -211,6 +211,15 @@ export async function addCloudTasks(familyCode: string, tasks: Task[], ignoreDup
   await upsertRows("family_tasks", tasks.map((task) => toTaskRow(familyCode, task)), ignoreDuplicates);
 }
 
+// An ignored duplicate or a repeat cancelled by another device returns no row.
+// Only acknowledge the insertions that actually reached this family.
+export async function insertPendingTasks(family: string, tasks: Task[]) {
+  const { data, error } = await supabase.from("family_tasks")
+    .upsert(tasks.map(task=>toTaskRow(family,task)), {ignoreDuplicates:true}).select("id");
+  if (error) throw error;
+  return new Set<string>(data.map(row=>row.id));
+}
+
 export async function upsertCloudTaskDailyPlans(familyCode: string, plans: Array<{ taskId: string; planDate: string; plannedMinutes: number }>) {
   await upsertRows(
     "family_task_daily_plans",
@@ -249,9 +258,25 @@ export async function updateCloudTask(familyCode: string, id: string, changes: T
 
 // The predicates and update run in one statement. Only the winning device should post points.
 export async function updateCloudTaskIfUnchanged(familyCode: string, task: Task, changes: TaskPatch): Promise<boolean> {
-  let query = supabase.from("family_tasks").update(toTaskPatch(changes, task))
+  return compareAndUpdateTask(familyCode,task,toTaskPatch(changes, task));
+}
+
+// A version choice is a snapshot, not a partial edit. In particular it may
+// clear an old running clock, reminder or segment list on the other device.
+export async function replaceCloudTaskIfUnchanged(family: string, previous: Task, target: Task) {
+  if (previous.id!==target.id) throw Error("作业不匹配。");
+  const {id, family_code, created_at, ...row} = toTaskRow(family, target);
+  return compareAndUpdateTask(family,previous,
+    Object.fromEntries(Object.entries(row).map(([key,value])=>[key,value ?? null])));
+}
+
+async function compareAndUpdateTask(familyCode:string, task:Task, patch:Record<string,unknown>) {
+  let query = supabase.from("family_tasks").update(patch)
     .eq("family_code", familyCode)
     .eq("id", task.id)
+    .eq("title", task.title)
+    .eq("category", task.category)
+    .eq("assignment_type",task.assignmentType ?? "课外作业")
     .eq("status", task.status)
     .eq("start_date", task.startDate)
     .eq("repeat_type", task.repeatType)
@@ -259,6 +284,9 @@ export async function updateCloudTaskIfUnchanged(familyCode: string, task: Task,
     .eq("reward_points", task.rewardPoints)
     .eq("penalty_points", task.penaltyPoints)
     .eq("overdue_points", task.overduePoints);
+  query = task.plannedMinutes == null ? query.is("planned_minutes",null) : query.eq("planned_minutes",task.plannedMinutes);
+  query = task.repeatDays == null ? query.is("repeat_days",null) : query.eq("repeat_days","{"+task.repeatDays.join(",")+"}");
+  query = task.endTime ? query.eq("end_time",task.endTime) : query.or('end_time.is.null,end_time.eq.""');
   query = task.startTime ? query.eq("start_time", task.startTime) : query.or('start_time.is.null,start_time.eq.""');
   query = task.actualMinutes == null ? query.is("actual_minutes", null) : query.eq("actual_minutes", task.actualMinutes);
   query = task.endDate == null ? query.is("end_date", null) : query.eq("end_date", task.endDate);

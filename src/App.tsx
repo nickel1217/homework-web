@@ -53,7 +53,9 @@ import { buildRepeatSeriesTasks, extendRepeats, reschedule, seriesFrom, seriesId
 import { creditedTasks, guardRun } from "./timerCare";
 import { LearningReview } from "./LearningReview";
 import { useNotebook } from "./Notebook";
-import { applyPending, cachedFamily, discardPending, flushPending, pendingWrites, queuePlan, queueNew, queuePatch, remember, safeSnapshot } from "./offline";
+import { applyPending, cachedFamily, flushPending, pendingWrites, queuePlan, queueNew, queuePatch, remember, safeSnapshot,
+  resolveConflict, syncBackups, syncConflicts, type SyncChoice, type SyncConflict, type SyncBackup } from "./offline";
+import { SyncReview } from "./SyncReview";
 import { blankPlanner, closedDay, finished, goalFor, isLong, rollForward, type PlanWrite } from "./longPlan";
 import { LongPlans, ProgressDialog, QuotaInfo } from "./LongPlans";
 import { ScoreTrend } from "./ScoreTrend";
@@ -265,7 +267,11 @@ function App() {
   const [posting, setPosting] = useState(false);
 
   const [pendingCount,setPendingCount] = useState(0);
-  const [conflict,setConflict] = useState("");
+  const [conflicts,setConflicts] = useState<SyncConflict[]>([]);
+  const [reviewing,setReviewing] = useState(false);
+  const [history,setHistory] = useState<SyncBackup[]>([]);
+  const [backupFailed,setBackupFailed] = useState(false);
+  const resolving = useRef(false);
   const [cacheError,setCacheError] = useState(false);
   const [snapshots,setSnapshots] = useState<BackupData[]>([]);
   const base = useRef<BackupData|undefined>(undefined);
@@ -281,40 +287,55 @@ function App() {
       subjects:data.subjects ?? [],ledger:data.ledger ?? [],settings,points:getPointBalance(data.ledger ?? [])});
   }
 
+  const withSyncLock = <T,>(run:()=>Promise<T>)=>navigator.locks
+    ? navigator.locks.request("study-sync:"+familyCode,run) : run();
+
+  async function readCloud() {
+    const [data,deleted] = await Promise.all([fetchCloudData(familyCode),fetchCloudTaskDeletionIds(familyCode)]);
+    return {...data,deletedTaskIds:[...deleted]};
+  }
+
+  function showLatest(snapshot:BackupData) {
+    base.current = snapshot;
+    const queue = pendingWrites(familyCode);
+    const pending = syncConflicts(familyCode,snapshot,queue);
+    setPendingCount(queue.length);
+    setConflicts(pending);
+    if (!pending.length) setReviewing(false);
+    // A confirmed conflict is not an earned credit. Its full local ledger
+    // stays available in the safety copy until the task itself is accepted.
+    display(queue.length ? {...applyPending(snapshot,queue),ledger:snapshot.ledger} : snapshot);
+    setSyncFailed(false);
+    setCloudStatus(pending.length ? "已连接云端，"+pending.length+" 项待核对" : "家庭数据已同步");
+  }
+
   const load = async () => {
-    if (importing.current) return;
+    if (importing.current || resolving.current) return;
     const version = ++syncVersion.current;
     syncing.current = true;
     setIsCloudBusy(true);
     try {
       const queue = pendingWrites(familyCode);
       setPendingCount(queue.length);
-      if (queue.length && base.current) {
-        base.current = applyPending(base.current,queue);
-        display(base.current);
-      }
+      if (queue.length && base.current) display({...applyPending(base.current,queue),ledger:base.current.ledger});
       if (!navigator.onLine) throw new Error("offline");
-      let [initial, deletions] = await Promise.all([fetchCloudData(familyCode), fetchCloudTaskDeletionIds(familyCode)]);
-      if (version !== syncVersion.current) return;
-      if (queue.length) {
-        const flush = ()=>flushPending(familyCode,initial,deletions);
-        const replay = navigator.locks ? await navigator.locks.request("study-sync:"+familyCode,flush) : await flush();
-        if (version !== syncVersion.current) return;
-        if (replay.conflict) {
-          setConflict(replay.conflict.after.title);
-          setSyncFailed(true);
-          setCloudStatus("云端记录有变化，本机记录未覆盖云端。");
-          setPendingCount(pendingWrites(familyCode).length);
-          base.current = {...initial,deletedTaskIds:[...deletions]};
-          display(applyPending(base.current,queue));
-          return;
+      const initial = queue.length ? await withSyncLock(async()=>{
+        const snapshot = await readCloud();
+        if (version!==syncVersion.current) return snapshot;
+        const replay = await flushPending(familyCode,snapshot,new Set(snapshot.deletedTaskIds));
+        setBackupFailed(replay.backupFailed);
+        if (replay.merged) {
+          setNotice("已自动合并 "+replay.merged+" 份作业的计时，处理前的版本已备份。");
+          void refreshHistory();
         }
-        initial = await fetchCloudData(familyCode);
-        if (version !== syncVersion.current) return;
-        base.current = {...initial,deletedTaskIds:[...deletions]};
-        setPendingCount(pendingWrites(familyCode).length);
-      }
-      setConflict("");
+        return replay.changed || replay.conflict ? readCloud() : snapshot;
+      }) : await readCloud();
+      if (version !== syncVersion.current) return;
+      base.current = initial;
+      const deletions = new Set(initial.deletedTaskIds);
+      const pending = syncConflicts(familyCode,initial);
+      const blocked = new Set(pending.map(c=>c.local?.id));
+      const planBlocked = pending.some(c=>c.key==="planner");
       const [seeded, created] = await Promise.all([
         ensureCloudSeedData(familyCode, initial),
         ensureRepeatInstances(initial.tasks, deletions),
@@ -322,9 +343,9 @@ function App() {
       let data = seeded || created ? await fetchCloudData(familyCode) : initial;
       if (version !== syncVersion.current) return;
       const active = () => data.tasks.filter(t=>!deletions.has(t.id));
-      if (await reconcileTasks(active())) data = await fetchCloudData(familyCode);
+      if (await reconcileTasks(active().filter(t=>!blocked.has(t.id) && !(planBlocked && isLong(t))))) data = await fetchCloudData(familyCode);
       if (version !== syncVersion.current) return;
-      const roll=rollForward(data.planner??blankPlanner(),active(),today());
+      const roll=!planBlocked && rollForward(data.planner??blankPlanner(),active(),today());
       if (roll) {
         await savePlanWrite(familyCode,roll);
         data=await fetchCloudData(familyCode);
@@ -347,10 +368,7 @@ function App() {
       }
       if (version !== syncVersion.current) return;
       const snapshot = {...data,deletedTaskIds:[...deletions]};
-      base.current = snapshot;
-      display(snapshot);
-      setSyncFailed(false);
-      setCloudStatus("家庭数据已同步");
+      showLatest(snapshot);
       void remember(familyCode,snapshot).then(()=>cachedFamily(familyCode)).then(cache=>{
         if (cache) setSnapshots(cache.daily);
         setCacheError(false);
@@ -368,7 +386,7 @@ function App() {
       if (base.current) {
         const queue = pendingWrites(familyCode);
         setPendingCount(queue.length);
-        display(applyPending(base.current,queue));
+        display({...applyPending(base.current,queue),ledger:base.current.ledger});
       }
     } finally {
       if (version === syncVersion.current) {
@@ -380,13 +398,13 @@ function App() {
 
   async function saveLong(write:PlanWrite) {
     if (busyTaskId || planLock.current) throw Error("正在保存，请稍候。");
-    if (write.previous!==planner.revision || conflict || currentDate!==today()) throw Error("计划或日期已变更，请刷新后重试。");
+    if (write.previous!==planner.revision || conflicts.some(c=>c.key==="planner") || currentDate!==today()) throw Error("计划或日期已变更，请刷新后重试。");
     planLock.current=true;
     setBusyTaskId("planner");
     try {
       queuePlan(familyCode,write);
       await load();
-      setNotice(pendingWrites(familyCode).length?"长期作业已在本机暂存，等待同步。":"已保存「"+write.label+"」");
+      setNotice(pendingWrites(familyCode).some(op=>op.plan)?"长期作业已在本机暂存，等待同步。":"已保存「"+write.label+"」");
     } finally {
       planLock.current=false;
       setBusyTaskId(null);
@@ -442,6 +460,7 @@ function App() {
 
   useEffect(() => {
     void load();
+    void refreshHistory();
     return () => { syncVersion.current++; };
   }, [currentDate, familyCode]);
 
@@ -506,7 +525,7 @@ function App() {
   const outstanding = sortTasks(todayTasks.filter((task) => task.status !== "completed"), "status", state.subjects);
   const study = useStudyController({
     planner, familyCode, tasks: state.tasks, pending: outstanding, busy: busyTaskId, setBusy: setBusyTaskId,
-    load, notify: setNotice, enabled: !!userRole && !restoring && !importDate && !taskToDelete && !repeatTaskAction,
+    load, notify: setNotice, enabled: !!userRole && !restoring && !reviewing && !importDate && !taskToDelete && !repeatTaskAction,
   });
   const subjects = state.subjects.length > 0 ? state.subjects : fallbackSubjects;
   const visibleSubjects = useMemo(() => subjects.filter((subject) => subject.showOnHome), [subjects]);
@@ -611,6 +630,7 @@ function App() {
   const addTask = async () => {
     if (savingTask) return;
     if (editingTaskId && syncFailed) return setTaskFormError("修改已有计划需联网，当前可以新增作业。");
+    if (editingTaskId && conflicts.some(c=>c.local?.id===editingTaskId)) return setTaskFormError("请先核对这份作业的同步记录。");
     if (!taskDraft.title.trim()) return setTaskFormError("请填写作业名称。");
     if (!taskDraft.startDate || (taskDraft.endDate && taskDraft.endDate < taskDraft.startDate)) {
       return setTaskFormError("请检查日期，结束日期不能早于开始日期。");
@@ -630,6 +650,8 @@ function App() {
     let selected = task.startDate;
     try {
       if (current && editingRepeatSeriesFrom) {
+        if (conflicts.some(c=>c.local && seriesId(c.local)===seriesId(current)))
+          return setTaskFormError("请先核对这个重复系列中待同步的作业。");
         if (task.startDate < editingRepeatSeriesFrom) return setTaskFormError("不能将本次及以后的作业移到更早的日期。");
         const result = reschedule(current,task,state.tasks,deletedTaskIds,currentDate);
         if (!result.hasDates) {
@@ -708,6 +730,7 @@ function App() {
   };
 
   const switchRole = () => {
+    setReviewing(false);
     setDeviceAction(undefined);
     localStorage.removeItem(userRoleKey);
     setImportDate(null);
@@ -725,7 +748,10 @@ function App() {
   };
 
   const deleteTask = async (task: Task, scope: "single" | "series" = "single") => {
-    if (syncFailed || pendingWrites(familyCode).length) return setNotice("同步完成后才能删除。");
+    const affected = new Set((scope==="series" ? seriesFrom(task,state.tasks) : [task]).map(t=>t.id));
+    if (syncFailed || pendingWrites(familyCode).some(op=>affected.has(op.after.id)
+      || (!op.plan && op.after.totalSessionId && affected.has(op.after.totalSessionId))))
+      return setNotice("请先同步要删除的作业。");
     setBusyTaskId(task.id);
     try {
       setCloudStatus(`正在删除：${task.title}`);
@@ -918,13 +944,36 @@ function App() {
     URL.revokeObjectURL(url);
   }
 
-  async function useCloudVersion() {
-    const items = pendingWrites(familyCode);
-    const blocked = items[0]?.after.id;
-    if (!blocked || !window.confirm("仅放弃「"+items[0].after.title+"」尚未同步的本机操作，改用云端记录？建议先下载本机副本。")) return;
-    discardPending(familyCode,items.filter(op=>op.after.id===blocked).map(op=>op.id));
-    setConflict("");
-    await load();
+  async function refreshHistory() {
+    try { setHistory(await syncBackups(familyCode)); }
+    catch { setCacheError(true); }
+  }
+
+  async function onReview(item:SyncConflict, choice:SyncChoice) {
+    if (userRole!=="parent" || !navigator.onLine) return "请联网后由家长处理。";
+    if (syncing.current || resolving.current || importing.current) return "正在同步，请稍后重试。";
+    resolving.current=true;
+    setIsCloudBusy(true);
+    let error:string|undefined;
+    try {
+      error = await withSyncLock(async()=>{
+        const fresh = await readCloud();
+        const message = await resolveConflict(familyCode,item,choice,fresh);
+        showLatest(choice==="cloud" && !message ? fresh : await readCloud());
+        return message;
+      });
+    } catch {
+      error = "处理结果未确认，请重新同步后核对。本机未确认的操作会保留。";
+    } finally {
+      resolving.current=false;
+      setIsCloudBusy(false);
+      void refreshHistory();
+    }
+    if (!error) {
+      setNotice("已处理「"+item.title+"」，可到设置下载处理前的记录。");
+      await load();
+    }
+    return error;
   }
 
   async function restoreSnapshot(snapshot:BackupData) {
@@ -1075,6 +1124,9 @@ function App() {
   return (
     <main className="app-shell min-h-screen text-slate-900" data-theme={theme}>
       {deviceDialog}
+      {userRole==="parent" && reviewing && conflicts.length>0 &&
+        <SyncReview items={conflicts} busy={isCloudBusy} onResolve={onReview} onClose={()=>setReviewing(false)}
+          onDownload={()=>download(safeSnapshot(applyPending(currentBackup(),pendingWrites(familyCode))),"pending-"+today())}/>}
       {!restoring && <BadgeCelebration wall={wall} hidden={!!(study.focus || study.sheetOpen || importDate || taskToDelete || repeatTaskAction)}
         onVisit={() => visitBadges("earned")} />}
       {notice && <button role="status" className="app-notice" onClick={() => setNotice("")}>{notice}<X size={16} /></button>}
@@ -1107,14 +1159,14 @@ function App() {
         <section className="min-w-0 pb-10">
           {(syncFailed || pendingCount>0) && (
             <div className="sync-error safety-bar" role="status">
-              <span>{conflict ? "「"+conflict+"」有不同版本。请家长核对本机与云端记录。" :
+              <span>{conflicts.length ? (conflicts.length===1 ? "「"+conflicts[0].title+"」有不同版本。" : conflicts.length+" 项记录有不同版本。")
+                + (syncFailed ? "请联网后再核对。" : "请家长核对，其他作业可继续同步。") :
                 syncFailed ? "当前使用本机记录，联网后会自动同步。" : "正在同步…"}
-                {pendingCount>0 && " 本机待同步 "+pendingCount+" 项。"}</span>
+                {pendingCount>0 && " 本机待同步 "+pendingCount+" 项操作。"}
+                {backupFailed && !!conflicts.length && " 自动备份失败，已暂停合并，请检查存储空间。"}</span>
               <button disabled={isCloudBusy} onClick={()=>void load()}>重新同步</button>
-              {userRole==="parent" && conflict && <>
-                <button onClick={()=>download(safeSnapshot(currentBackup()),"pending-"+today())}>下载本机副本</button>
-                <button disabled={isCloudBusy} onClick={useCloudVersion}>采用云端记录</button>
-              </>}
+              {userRole==="parent" && conflicts.length>0 &&
+                <button className="primary-button" onClick={()=>setReviewing(true)}>核对版本</button>}
             </div>
           )}
           {importDate ? (
@@ -1683,6 +1735,16 @@ function App() {
                 </div>
               </Panel>
               <Panel title="本机自动备份">
+                {history.length>0 && <div className="mb-5">
+                  <h3 className="font-bold">同步处理前的版本</h3>
+                  <p className="mb-2 text-sm text-slate-600">保留最近 5 次处理前的两份完整学习记录，仅限此浏览器。</p>
+                  {history.map((s,i)=><div className="backup-line" key={s.at+i}>
+                    <span>{formatDateTime(s.at)} · {s.title} · {{cloud:"采用云端",local:"保留本机",merge:"合并计时",auto:"自动合并"}[s.choice]}</span>
+                    <button className="secondary-button" onClick={()=>download(s.local,"before-local-"+Date.parse(s.at))}>下载本机版</button>
+                    <button className="secondary-button" onClick={()=>download(s.cloud,"before-cloud-"+Date.parse(s.at))}>下载云端版</button>
+                  </div>)}
+                  <h3 className="mt-4 font-bold">每日备份</h3>
+                </div>}
                 <p className="mb-3 text-sm text-slate-600">保留最近 7 个使用日首次成功同步的记录，仅限此浏览器。不含密码、识别码或照片。恢复时保留当前家长密码。</p>
                 {cacheError && <p role="alert">本机备份不可用，请检查存储空间并手动导出 JSON。</p>}
                 {!snapshots.length && <p>首次成功同步后显示备份。</p>}
